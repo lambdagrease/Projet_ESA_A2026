@@ -30,6 +30,7 @@
 #include "elevation_can.h"
 #include "usbd_cdc_if.h"
 #include <string.h>
+#include "rotation_can.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -151,6 +152,7 @@ int main(void)
                ELEV_DIR_GPIO_Port, ELEV_DIR_Pin);
   ElevationCAN_Init(&moteur_hauteur, &hi2c1);
   Rotation_Init();
+  RotationCAN_Init();
   BrasCAN_Init(HAL_GetTick());
   brasInitialise=true;
   boutonBrut=boutonStable=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
@@ -165,9 +167,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    BrasCAN_HAL_Update();
-    Rotation_Update();
-    ElevationCAN_Update();
+	  BrasCAN_HAL_Update();
+	  RotationCAN_Update();
+	  Rotation_Update();
+	  RotationCAN_Update();
+	  ElevationCAN_Update();
     uint32_t maintenant=HAL_GetTick();
     if (maintenant - dernier_usb >= 500U &&
         hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) {
