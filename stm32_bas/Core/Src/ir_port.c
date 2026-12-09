@@ -15,8 +15,8 @@ typedef struct {
     uint8_t tx, rx;
 } Carte;
 static Carte cartes[2] = {
-    {&hi2c3, &htim3, TIM_CHANNEL_4, 0, 0, 0},
-    {&hi2c1, &htim2, TIM_CHANNEL_2, 0, 0, 0}
+    {&hi2c1, &htim2, TIM_CHANNEL_2, 0, 0, 0},
+    {&hi2c3, &htim3, TIM_CHANNEL_4, 0, 0, 0}
 };
 typedef enum { REPOS, INIT_WRITE, SELECT_WRITE, STABILISATION, READ_WAIT } Phase;
 static Phase phase;

@@ -17,6 +17,7 @@ class RecepteurCAN(QObject):
     bras_etat_recu = pyqtSignal(int, int, int, int)
     luminosite_recue = pyqtSignal(int)
     impression_etat_recu = pyqtSignal(int, int, int)
+    elevation_etat_recu = pyqtSignal(int, int, int, int, int)
 
     def __init__(self, interface_can, parent=None):
         super().__init__(parent)
@@ -45,6 +46,14 @@ class RecepteurCAN(QObject):
         trame = TRAME_CAN.pack(identifiant, len(donnees), donnees)
         if self.bus.send(trame) != len(trame):
             raise OSError("Envoi CAN incomplet.")
+
+    def demander_etage(self, sequence, etage):
+        if not 0 <= sequence <= 0xFE:
+            raise ValueError("La séquence doit être comprise entre 0 et 254.")
+        if etage not in (0, 1, 2):
+            raise ValueError("L’étage doit être 0, 1 ou 2.")
+
+        self.envoyer(0x100, bytes((sequence, 0x01, etage)))
 
     def demander_synchronisation(self):
         """Demande la mesure actuelle des capteurs au démarrage."""
@@ -78,6 +87,12 @@ class RecepteurCAN(QObject):
                 return
             self.bras_etat_recu.emit(*etat)
             return
+        
+        if identifiant == 0x200:
+            if longueur == 5:
+                self.elevation_etat_recu.emit(*donnees[:longueur])
+            return
+        
         if identifiant == IMPRESSION_ETAT:
             try:
                 etat = decoder_etat(donnees[:longueur])

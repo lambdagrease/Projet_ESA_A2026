@@ -4,12 +4,8 @@
 #define IR_CIBLE 1u
 #define IR_ID_CHANGEMENT 0x300u
 /* 1 : seul IR1 du MikroBus 1, aucun envoi CAN. 0 : 14 places. */
-#define IR_MODE_TEST 1
-#if IR_MODE_TEST
-#define IR_NB_BALAYAGE 2u
-#else
-#define IR_NB_BALAYAGE IR_NB_CAPTEURS
-#endif
+#define IR_MODE_TEST 0
+#define IR_NB_BALAYAGE 14u
 /* Hypothese provisoire : reception IR (niveau bas) = presence. */
 #define IR_PRESENCE_NIVEAU_HAUT 1
 #define IR_INTERVALLE_MS 4u

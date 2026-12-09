@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ir.h"
+#include "can_bas.h"
 #include "ir_port.h"
 
 /* USER CODE END Includes */
@@ -120,6 +121,10 @@ int main(void)
   MX_TIM3_Init();
   MX_USB_HOST_Init();
   /* USER CODE BEGIN 2 */
+  if (!CAN_Bas_Init(&hcan1))
+  {
+      Error_Handler();
+  }
   IR_Init();
 
   /* USER CODE END 2 */
@@ -132,6 +137,7 @@ int main(void)
     MX_USB_HOST_Process();
 
     /* USER CODE BEGIN 3 */
+    CAN_Bas_Task();
     IR_Task();
 
     bool presence = false;
@@ -211,8 +217,8 @@ static void MX_CAN1_Init(void)
   hcan1.Init.Prescaler = 6;
   hcan1.Init.Mode = CAN_MODE_NORMAL;
   hcan1.Init.SyncJumpWidth = CAN_SJW_1TQ;
-  hcan1.Init.TimeSeg1 = CAN_BS1_11TQ;
-  hcan1.Init.TimeSeg2 = CAN_BS2_2TQ;
+  hcan1.Init.TimeSeg1 = CAN_BS1_10TQ;
+  hcan1.Init.TimeSeg2 = CAN_BS2_3TQ;
   hcan1.Init.TimeTriggeredMode = DISABLE;
   hcan1.Init.AutoBusOff = ENABLE;
   hcan1.Init.AutoWakeUp = DISABLE;

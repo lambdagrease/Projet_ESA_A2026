@@ -23,6 +23,7 @@ from modules.gestion_billets import GestionBillets
 from modules.gestion_comptes import GestionComptes, ComptesT04
 from modules.surveillance_rfid import SurveillanceRFID
 from modules.simulation_rfid import BancRFID
+from modules.gestion_elevation import GestionElevation
 
 
 def initialiser_can(app, fenetre, simulation):
@@ -66,6 +67,13 @@ def initialiser_can(app, fenetre, simulation):
 
         gestion_luminosite.consigne_calculee.connect(
             fenetre.afficher_luminosite
+        )
+        elevation = GestionElevation(transport, parent=fenetre)
+        elevation.etage_atteint.connect(
+            lambda etage: print(f"Ascenseur arrivé à l’étage {etage}.")
+        )
+        elevation.trajet_echoue.connect(
+            lambda message: print(f"Échec du trajet : {message}")
         )
 
         gestion_luminosite.consigne_calculee.connect(
