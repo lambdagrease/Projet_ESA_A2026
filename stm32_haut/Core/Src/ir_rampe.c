@@ -1,3 +1,35 @@
+/* Diagnostic : porteuse continue, moteurs hors tension. */
+#include "ir_rampe.h"
+#include "tca6416a.h"
+
+extern I2C_HandleTypeDef hi2c1;
+
+#define IR_FREQUENCE_HZ       38000U
+#define IR_INTERVALLE_MS      10U
+#define IR_STABILISATION_MS    2U
+#define IR_CONFIRMATIONS       3U
+#define IR_AGE_MAX_MS        120U
+#define IR_INSTABILITE_MS    200U
+#define IR_REESSAI_MS        100U
+#define IR_PERIODE_CAN_MS  60000U
+#define IR_I2C_TIMEOUT_MS      2U
+#define IR_GPIO_MASK          0x80U
+#define IR_MUX_MASK           0x0FU
+#define IR_MUX_DISABLE        0x08U
+#define IR_MUX_CANAL          0x07U
+
+/* Meme convention provisoire que le STM Bas : niveau haut = presence.
+ * A confirmer sur la rampe physique avant d'autoriser T12. */
+#define IR_PRESENCE_NIVEAU_HAUT 1U
+
+#define IR_ID_CHANGEMENT      0x310U
+#define IR_ID_COMPLET         0x311U
+
+volatile uint8_t ir_rampe_raw;
+volatile uint8_t ir_rampe_presence;
+volatile uint8_t ir_rampe_valide;
+volatile uint32_t ir_rampe_lectures;
+volatile uint32_t ir_rampe_erreurs;
 
 static TIM_HandleTypeDef timer_ir;
 static uint32_t demi_periode;
@@ -190,3 +222,60 @@ void IR_Rampe_Update(uint32_t now)
         if (!LireRegistre(TCA6416A_POLARITY_PORT0, &registre)) break;
         phase = INIT_POLARITE; return;
     case INIT_POLARITE:
+        if (!EcrireRegistre(TCA6416A_POLARITY_PORT0,
+                            registre & (uint8_t)~IR_GPIO_MASK)) break;
+        phase = INIT_SELECTION; return;
+    case INIT_SELECTION:
+        sortie1 = (sortie1 & (uint8_t)~IR_MUX_MASK) | IR_MUX_CANAL;
+        if (!EcrireRegistre(TCA6416A_OUTPUT_PORT1, sortie1)) break;
+        Porteuse(true);
+        prochaine_lecture = now + IR_STABILISATION_MS;
+        phase = ATTENTE; return;
+    case ATTENTE:
+        if ((int32_t)(now - prochaine_lecture) < 0) return;
+        if (!LireRegistre(TCA6416A_INPUT_PORT0, &port)) break;
+        Filtrer((port & IR_GPIO_MASK) ? 1U : 0U, HAL_GetTick());
+        prochaine_lecture = HAL_GetTick() + IR_INTERVALLE_MS;
+        return;
+    case REESSAI:
+        if ((int32_t)(now - prochaine_lecture) >= 0)
+            phase = INIT_LIRE_SORTIE;
+        return;
+    }
+    Erreur(HAL_GetTick());
+}
+
+void IR_Rampe_Recevoir(const BrasCANTrame *t)
+{
+    if (!t || t->dlc != 1U) return;
+    if ((t->id == 0x080U && (t->data[0] == 1U || t->data[0] == 3U)) ||
+        (t->id == 0x302U && (t->data[0] == 2U || t->data[0] == 0xFFU)))
+        complet_pending = true;
+}
+
+bool IR_Rampe_TxLire(BrasCANTrame *t)
+{
+    if (!t) return false;
+    if (changement_pending && ir_rampe_valide) {
+        *t = (BrasCANTrame){.id = IR_ID_CHANGEMENT, .dlc = 3U,
+             .data = {0U, ir_rampe_presence, compteur}};
+        return true;
+    }
+    if (complet_pending) {
+        *t = (BrasCANTrame){.id = IR_ID_COMPLET, .dlc = 3U,
+             .data = {ir_rampe_valide ? ir_rampe_presence : 0U,
+                      compteur, ir_rampe_valide}};
+        return true;
+    }
+    return false;
+}
+
+void IR_Rampe_TxRetirer(void)
+{
+    if (changement_pending && ir_rampe_valide) {
+        changement_pending = false;
+    } else {
+        complet_pending = false;
+        dernier_complet = HAL_GetTick();
+    }
+}
