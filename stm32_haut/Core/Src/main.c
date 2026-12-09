@@ -22,11 +22,12 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "stepper_driver.h"
-#include "bras.h"
-#include "bras_can.h"
 #include "bras_can_hal.h"
-/* USER CODE END Includes */
+#include "bras_can.h"
+#include "elevation_can.h"
+#include "usbd_cdc_if.h"
+#include <string.h>
+  /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
@@ -55,12 +56,8 @@ SPI_HandleTypeDef hspi1;
 TIM_HandleTypeDef htim3;
 
 /* USER CODE BEGIN PV */
-static StepperDriver moteur_hauteur;
-static bool confirmationRearmement;
-static GPIO_PinState boutonBrut, boutonStable;
-static uint32_t boutonDepuis;
-static bool brasInitialise;
-/* USER CODE END PV */
+
+  /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
@@ -71,30 +68,22 @@ static void MX_SPI1_Init(void);
 static void MX_TIM3_Init(void);
 static void MX_CAN1_Init(void);
 /* USER CODE BEGIN PFP */
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static StepperDriver moteur_hauteur;
+
 bool BrasCAN_ConditionsLocales(void)
 {
-    /* Banc bras : pas de mouvement du stepper et aucune commande en attente.
-       Ajouter les alignements/references T08/T09 avant integration mecanique. */
-    return !Stepper_IsMoving(&moteur_hauteur) &&
-           moteur_hauteur.queueCount==0 && !moteur_hauteur.fault;
+    return BrasCAN_HAL_EstSain() && !ElevationCAN_Active() && !moteur_hauteur.fault;
 }
-bool BrasCAN_RearmementAutorise(void)
-{
-    return confirmationRearmement && BrasCAN_ConditionsLocales() &&
-           BrasCAN_HAL_EstSain();
-}
-void BrasCAN_ApresRearmement(void) { confirmationRearmement=false; }
 void BrasCAN_ArreterAutresMoteurs(void)
 {
-    Stepper_Stop(&moteur_hauteur);
-    confirmationRearmement=false;
+    Ascenseur_Interrompre();
 }
-
-/* USER CODE END 0 */
+  /* USER CODE END 0 */
 
 /**
   * @brief  The application entry point.
@@ -132,14 +121,13 @@ int main(void)
   MX_CAN1_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
-  Stepper_Init(&moteur_hauteur, &htim3, TIM_CHANNEL_3,
-               ELEV_DIR_GPIO_Port, ELEV_DIR_Pin);
-  if (!Stepper_SetFrequency(&moteur_hauteur, 200U)) Error_Handler();
+  extern USBD_HandleTypeDef hUsbDeviceFS;
+  uint32_t dernier_usb = 0;
+  Stepper_Init(&moteur_hauteur, &htim3, TIM_CHANNEL_3, ELEV_DIR_GPIO_Port, ELEV_DIR_Pin);
+  ElevationCAN_Init(&moteur_hauteur, &hi2c1);
   BrasCAN_Init(HAL_GetTick());
-  brasInitialise=true;
-  boutonBrut=boutonStable=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
-  boutonDepuis=HAL_GetTick();
-  if (!BrasCAN_HAL_Init(&hcan1)) Error_Handler();
+  if (!BrasCAN_HAL_Init(&hcan1))
+      Error_Handler();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -148,20 +136,14 @@ int main(void)
   {
     /* USER CODE END WHILE */
 
-    /* USER CODE BEGIN 3 */
+	/* USER CODE BEGIN 3 */
     BrasCAN_HAL_Update();
-    Stepper_Update(&moteur_hauteur);
-    uint32_t maintenant=HAL_GetTick();
-    GPIO_PinState lecture=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
-    if (lecture!=boutonBrut) { boutonBrut=lecture; boutonDepuis=maintenant; }
-    if ((uint32_t)(maintenant-boutonDepuis)>=30U && boutonStable!=boutonBrut) {
-      boutonStable=boutonBrut;
-      if (boutonStable==GPIO_PIN_SET) {
-        if (BrasCAN_EstVerrouille()) confirmationRearmement=true;
-        else {
-          BrasCAN_ArretLocal();
-        }
-      }
+    ElevationCAN_Update();
+    uint32_t now = HAL_GetTick();
+    if (now - dernier_usb >= 500U && hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) {
+        dernier_usb = now;
+        const char *message = Ascenseur_Message();
+        CDC_Transmit_FS((uint8_t *)message, (uint16_t)strlen(message));
     }
   }
   /* USER CODE END 3 */
@@ -238,7 +220,7 @@ static void MX_CAN1_Init(void)
   hcan1.Init.AutoWakeUp = DISABLE;
   hcan1.Init.AutoRetransmission = ENABLE;
   hcan1.Init.ReceiveFifoLocked = DISABLE;
-  hcan1.Init.TransmitFifoPriority = DISABLE;
+  hcan1.Init.TransmitFifoPriority = ENABLE;
   if (HAL_CAN_Init(&hcan1) != HAL_OK)
   {
     Error_Handler();
@@ -434,7 +416,9 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(ELEV_DIR_GPIO_Port, ELEV_DIR_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTEUR_ENA_GPIO_Port, MOTEUR_ENA_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTEUR_IN1_GPIO_Port, MOTEUR_IN1_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTEUR_IN2_GPIO_Port, MOTEUR_IN2_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
@@ -474,6 +458,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+  GPIO_InitStruct.Pin = MOTEUR_IN1_Pin;
+  HAL_GPIO_Init(MOTEUR_IN1_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Pin = MOTEUR_IN2_Pin;
+  HAL_GPIO_Init(MOTEUR_IN2_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : BOOT1_Pin */
   GPIO_InitStruct.Pin = BOOT1_Pin;
@@ -511,15 +499,6 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(MEMS_INT2_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-  HAL_GPIO_WritePin(MOTEUR_IN1_GPIO_Port,MOTEUR_IN1_Pin,GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(MOTEUR_IN2_GPIO_Port,MOTEUR_IN2_Pin,GPIO_PIN_RESET);
-  GPIO_InitStruct.Pin=MOTEUR_IN1_Pin;
-  GPIO_InitStruct.Mode=GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull=GPIO_NOPULL;
-  GPIO_InitStruct.Speed=GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(MOTEUR_IN1_GPIO_Port,&GPIO_InitStruct);
-  GPIO_InitStruct.Pin=MOTEUR_IN2_Pin;
-  HAL_GPIO_Init(MOTEUR_IN2_GPIO_Port,&GPIO_InitStruct);
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
@@ -529,7 +508,8 @@ void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
 {
     Stepper_PulseFinishedIRQ(&moteur_hauteur, htim);
 }
-/* USER CODE END 4 */
+
+  /* USER CODE END 4 */
 
 /**
   * @brief  This function is executed in case of error occurrence.
@@ -538,10 +518,6 @@ void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  if (brasInitialise) {
-    Bras_SignalerDefaut(BC_TRANSPORT);
-    Stepper_Stop(&moteur_hauteur);
-  }
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
   while (1)
