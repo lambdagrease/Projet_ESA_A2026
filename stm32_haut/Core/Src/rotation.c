@@ -1,7 +1,7 @@
 #include "rotation.h"
 #include "main.h"
 
-extern TIM_HandleTypeDef htim3;
+extern TIM_HandleTypeDef htim4;
 
 #define ROTATION_FREQUENCY 30
 #define STEPS_PER_REVOLUTION 400
@@ -33,8 +33,10 @@ static bool returnRequested = false;
 
 void Rotation_Init(void)
 {
-    Stepper_Init(&rotationMotor, &htim3, TIM_CHANNEL_3,
-                 GPIOB, GPIO_PIN_1);
+	Stepper_Init(&rotationMotor, &htim4,
+	             TIM_CHANNEL_1,
+	             ROT_DIR_GPIO_Port,
+	             ROT_DIR_Pin);
     currentPosition = ROTATION_UNKNOWN_POSITION;
     targetPosition = ROTATION_UNKNOWN_POSITION;
     currentStepPosition = 0;

@@ -26,6 +26,7 @@
 #include "bras.h"
 #include "bras_can.h"
 #include "bras_can_hal.h"
+#include "rotation.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -53,6 +54,7 @@ I2S_HandleTypeDef hi2s3;
 SPI_HandleTypeDef hspi1;
 
 TIM_HandleTypeDef htim3;
+TIM_HandleTypeDef htim4;
 
 /* USER CODE BEGIN PV */
 static StepperDriver moteur_hauteur;
@@ -70,6 +72,7 @@ static void MX_I2S3_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_TIM3_Init(void);
 static void MX_CAN1_Init(void);
+static void MX_TIM4_Init(void);
 /* USER CODE BEGIN PFP */
 /* USER CODE END PFP */
 
@@ -80,7 +83,10 @@ bool BrasCAN_ConditionsLocales(void)
     /* Banc bras : pas de mouvement du stepper et aucune commande en attente.
        Ajouter les alignements/references T08/T09 avant integration mecanique. */
     return !Stepper_IsMoving(&moteur_hauteur) &&
-           moteur_hauteur.queueCount==0 && !moteur_hauteur.fault;
+           moteur_hauteur.queueCount == 0 &&
+           !moteur_hauteur.fault &&
+           Rotation_GetState() != ROTATION_MOVING &&
+           Rotation_GetState() != ROTATION_FAULT;
 }
 bool BrasCAN_RearmementAutorise(void)
 {
@@ -91,6 +97,7 @@ void BrasCAN_ApresRearmement(void) { confirmationRearmement=false; }
 void BrasCAN_ArreterAutresMoteurs(void)
 {
     Stepper_Stop(&moteur_hauteur);
+    Rotation_Stop();
     confirmationRearmement=false;
 }
 
@@ -131,10 +138,12 @@ int main(void)
   MX_TIM3_Init();
   MX_CAN1_Init();
   MX_USB_DEVICE_Init();
+  MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
   Stepper_Init(&moteur_hauteur, &htim3, TIM_CHANNEL_3,
                ELEV_DIR_GPIO_Port, ELEV_DIR_Pin);
   if (!Stepper_SetFrequency(&moteur_hauteur, 200U)) Error_Handler();
+  Rotation_Init();
   BrasCAN_Init(HAL_GetTick());
   brasInitialise=true;
   boutonBrut=boutonStable=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
@@ -150,6 +159,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     BrasCAN_HAL_Update();
+    Rotation_Update();
     Stepper_Update(&moteur_hauteur);
     uint32_t maintenant=HAL_GetTick();
     GPIO_PinState lecture=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
@@ -405,6 +415,65 @@ static void MX_TIM3_Init(void)
 }
 
 /**
+  * @brief TIM4 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM4_Init(void)
+{
+
+  /* USER CODE BEGIN TIM4_Init 0 */
+
+  /* USER CODE END TIM4_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM4_Init 1 */
+
+  /* USER CODE END TIM4_Init 1 */
+  htim4.Instance = TIM4;
+  htim4.Init.Prescaler = 83;
+  htim4.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim4.Init.Period = 33332;
+  htim4.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim4) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim4, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim4) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim4, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim4, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM4_Init 2 */
+
+  /* USER CODE END TIM4_Init 2 */
+  HAL_TIM_MspPostInit(&htim4);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -431,13 +500,13 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(OTG_FS_PowerSwitchOn_GPIO_Port, OTG_FS_PowerSwitchOn_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(ELEV_DIR_GPIO_Port, ELEV_DIR_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, ELEV_DIR_Pin|MOTEUR_IN1_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTEUR_ENA_GPIO_Port, MOTEUR_ENA_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
+  HAL_GPIO_WritePin(GPIOD, ROT_DIR_Pin|LD5_Pin|LD6_Pin|MOTEUR_IN2_Pin
                           |Audio_RST_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : CS_I2C_SPI_Pin */
@@ -447,8 +516,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(CS_I2C_SPI_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : OTG_FS_PowerSwitchOn_Pin ELEV_DIR_Pin */
-  GPIO_InitStruct.Pin = OTG_FS_PowerSwitchOn_Pin|ELEV_DIR_Pin;
+  /*Configure GPIO pins : OTG_FS_PowerSwitchOn_Pin ELEV_DIR_Pin MOTEUR_IN1_Pin */
+  GPIO_InitStruct.Pin = OTG_FS_PowerSwitchOn_Pin|ELEV_DIR_Pin|MOTEUR_IN1_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -468,12 +537,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : PB1 */
-  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  /*Configure GPIO pin : MOTEUR_ENA_Pin */
+  GPIO_InitStruct.Pin = MOTEUR_ENA_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+  HAL_GPIO_Init(MOTEUR_ENA_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : BOOT1_Pin */
   GPIO_InitStruct.Pin = BOOT1_Pin;
@@ -489,9 +558,9 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF5_SPI2;
   HAL_GPIO_Init(CLK_IN_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : LD4_Pin LD3_Pin LD5_Pin LD6_Pin
+  /*Configure GPIO pins : ROT_DIR_Pin LD5_Pin LD6_Pin MOTEUR_IN2_Pin
                            Audio_RST_Pin */
-  GPIO_InitStruct.Pin = LD4_Pin|LD3_Pin|LD5_Pin|LD6_Pin
+  GPIO_InitStruct.Pin = ROT_DIR_Pin|LD5_Pin|LD6_Pin|MOTEUR_IN2_Pin
                           |Audio_RST_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
@@ -528,7 +597,9 @@ static void MX_GPIO_Init(void)
 void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
 {
     Stepper_PulseFinishedIRQ(&moteur_hauteur, htim);
+    Rotation_PulseFinishedIRQ(htim);
 }
+
 /* USER CODE END 4 */
 
 /**
@@ -541,6 +612,7 @@ void Error_Handler(void)
   if (brasInitialise) {
     Bras_SignalerDefaut(BC_TRANSPORT);
     Stepper_Stop(&moteur_hauteur);
+    Rotation_Stop();
   }
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
