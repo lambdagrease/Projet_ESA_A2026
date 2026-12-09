@@ -1,11 +1,11 @@
-/* Diagnostic : porteuse continue, moteurs hors tension. */
+/* T06 rampe : acquisition modulee, controle du niveau au repos. */
 #include "ir_rampe.h"
 #include "tca6416a.h"
 
 extern I2C_HandleTypeDef hi2c1;
+extern TIM_HandleTypeDef htim2;
 
-#define IR_FREQUENCE_HZ       38000U
-#define IR_INTERVALLE_MS      10U
+#define IR_INTERVALLE_MS       4U
 #define IR_STABILISATION_MS    2U
 #define IR_CONFIRMATIONS       3U
 #define IR_AGE_MAX_MS        120U
@@ -18,20 +18,20 @@ extern I2C_HandleTypeDef hi2c1;
 #define IR_MUX_DISABLE        0x08U
 #define IR_MUX_CANAL          0x07U
 
-/* Meme convention provisoire que le STM Bas : niveau haut = presence.
- * A confirmer sur la rampe physique avant d'autoriser T12. */
-#define IR_PRESENCE_NIVEAU_HAUT 1U
+/* Rampe supposee en reflexion : reception IR = niveau bas = presence.
+ * A confirmer avec un vehicule reel avant activation de T12. */
+#define IR_PRESENCE_NIVEAU_HAUT 0U
 
 #define IR_ID_CHANGEMENT      0x310U
 #define IR_ID_COMPLET         0x311U
 
 volatile uint8_t ir_rampe_raw;
+volatile uint8_t ir_rampe_raw_repos;
 volatile uint8_t ir_rampe_presence;
 volatile uint8_t ir_rampe_valide;
 volatile uint32_t ir_rampe_lectures;
 volatile uint32_t ir_rampe_erreurs;
 
-static TIM_HandleTypeDef timer_ir;
 static uint32_t demi_periode;
 static bool pwm_pret;
 static uint8_t compteur;
@@ -49,7 +49,7 @@ typedef enum {
     INIT_LIRE_CONFIG1, INIT_CONFIG1,
     INIT_LIRE_CONFIG0, INIT_CONFIG0,
     INIT_LIRE_POLARITE, INIT_POLARITE,
-    INIT_SELECTION, ATTENTE, REESSAI
+    INIT_SELECTION, ATTENTE, RAFALE, REESSAI
 } PhaseIR;
 static PhaseIR phase;
 static uint8_t sortie1, registre;
@@ -71,45 +71,19 @@ static bool EcrireRegistre(uint8_t reg, uint8_t val)
 static void Porteuse(bool active)
 {
     if (pwm_pret)
-        __HAL_TIM_SET_COMPARE(&timer_ir, TIM_CHANNEL_2,
+        __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2,
                               active ? demi_periode : 0U);
 }
 
+/* TIM2 et PA1 sont initialises par CubeMX avant BrasCAN_HAL_Init. */
 static bool InitialiserPWM(void)
 {
-    GPIO_InitTypeDef gpio = {0};
-    TIM_OC_InitTypeDef oc = {0};
-    uint32_t horloge = HAL_RCC_GetPCLK1Freq();
-    if ((RCC->CFGR & RCC_CFGR_PPRE1) != 0U)
-        horloge *= 2U;
-    uint32_t periode = (horloge + IR_FREQUENCE_HZ / 2U) / IR_FREQUENCE_HZ;
-    if (periode < 2U) return false;
-    demi_periode = periode / 2U;
-
-    __HAL_RCC_TIM2_CLK_ENABLE();
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    timer_ir.Instance = TIM2;
-    timer_ir.Init.Prescaler = 0U;
-    timer_ir.Init.CounterMode = TIM_COUNTERMODE_UP;
-    timer_ir.Init.Period = periode - 1U;
-    timer_ir.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-    timer_ir.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-    if (HAL_TIM_PWM_Init(&timer_ir) != HAL_OK) return false;
-
-    oc.OCMode = TIM_OCMODE_PWM1;
-    oc.Pulse = 0U;
-    oc.OCPolarity = TIM_OCPOLARITY_HIGH;
-    oc.OCFastMode = TIM_OCFAST_DISABLE;
-    if (HAL_TIM_PWM_ConfigChannel(&timer_ir, &oc, TIM_CHANNEL_2) != HAL_OK)
+    if (htim2.Instance != TIM2 || htim2.Init.Prescaler != 0U ||
+        __HAL_TIM_GET_AUTORELOAD(&htim2) != 2210U)
         return false;
-
-    gpio.Pin = GPIO_PIN_1;
-    gpio.Mode = GPIO_MODE_AF_PP;
-    gpio.Pull = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    gpio.Alternate = GPIO_AF1_TIM2;
-    HAL_GPIO_Init(GPIOA, &gpio);
-    return HAL_TIM_PWM_Start(&timer_ir, TIM_CHANNEL_2) == HAL_OK;
+    demi_periode = 1105U;
+    __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, 0U);
+    return HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2) == HAL_OK;
 }
 
 static void Invalider(void)
@@ -173,7 +147,7 @@ static void Filtrer(uint8_t brut, uint32_t now)
 
 void IR_Rampe_Init(void)
 {
-    ir_rampe_raw = ir_rampe_presence = ir_rampe_valide = 0U;
+    ir_rampe_raw = ir_rampe_raw_repos = ir_rampe_presence = ir_rampe_valide = 0U;
     ir_rampe_lectures = ir_rampe_erreurs = 0U;
     confirmations = compteur = 0U;
     echantillon_vu = changement_pending = false;
@@ -228,15 +202,24 @@ void IR_Rampe_Update(uint32_t now)
     case INIT_SELECTION:
         sortie1 = (sortie1 & (uint8_t)~IR_MUX_MASK) | IR_MUX_CANAL;
         if (!EcrireRegistre(TCA6416A_OUTPUT_PORT1, sortie1)) break;
-        Porteuse(true);
-        prochaine_lecture = now + IR_STABILISATION_MS;
+        Porteuse(false);
+        prochaine_lecture = HAL_GetTick() + IR_INTERVALLE_MS;
         phase = ATTENTE; return;
     case ATTENTE:
         if ((int32_t)(now - prochaine_lecture) < 0) return;
         if (!LireRegistre(TCA6416A_INPUT_PORT0, &port)) break;
+        ir_rampe_raw_repos = (port & IR_GPIO_MASK) ? 1U : 0U;
+        /* Niveau au repos disponible dans le debugger; acquisition comme STM Bas. */
+        Porteuse(true);
+        prochaine_lecture = HAL_GetTick() + IR_STABILISATION_MS;
+        phase = RAFALE; return;
+    case RAFALE:
+        if ((int32_t)(now - prochaine_lecture) < 0) return;
+        if (!LireRegistre(TCA6416A_INPUT_PORT0, &port)) break;
+        Porteuse(false);
         Filtrer((port & IR_GPIO_MASK) ? 1U : 0U, HAL_GetTick());
         prochaine_lecture = HAL_GetTick() + IR_INTERVALLE_MS;
-        return;
+        phase = ATTENTE; return;
     case REESSAI:
         if ((int32_t)(now - prochaine_lecture) >= 0)
             phase = INIT_LIRE_SORTIE;
