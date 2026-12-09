@@ -1,5 +1,6 @@
 #include "bras_can.h"
 #include <string.h>
+#include "elevation_can.h"
 #define FILE_TX 48U
 static BrasCANTrame tx[FILE_TX];
 static unsigned tete, nombre;
@@ -20,6 +21,10 @@ static bool Empiler(uint16_t id, uint8_t dlc, const uint8_t *data)
     BrasCANTrame *t = &tx[(tete + nombre) % FILE_TX];
     memset(t, 0, sizeof(*t)); t->id=id; t->dlc=dlc;
     memcpy(t->data, data, dlc); ++nombre; return true;
+}
+void BrasCAN_PublierElevation(const uint8_t data[5])
+{
+    if (!Empiler(0x200, 5, data)) BrasCAN_DefautTransport();
 }
 static void Etat(uint8_t seq, uint8_t resultat, uint8_t erreur)
 {
@@ -102,7 +107,7 @@ void BrasCAN_Update(uint32_t now)
     /* Reserve de place pour les notifications d'arret et le resultat final. */
     if (nombre>=FILE_TX-8U) Verrouiller(BC_TRANSPORT,true);
     if (!verrouille && heartbeatVu &&
-        ((uint32_t)(now-heartbeatDepuis)>=1500U || (actif && !RPiDisponible(now))))
+        ((uint32_t)(now-heartbeatDepuis)>=1500U || ((actif || ElevationCAN_Active()) && !RPiDisponible(now))))
         Verrouiller(BC_HEARTBEAT,true);
     Bras_Update();
     if (!verrouille && Bras_ObtenirEtat()==MVT_DEFAUT)
@@ -111,7 +116,7 @@ void BrasCAN_Update(uint32_t now)
     if ((uint32_t)(now-emissionDepuis)>=500U && nombre<FILE_TX-8U) {
         uint8_t d[2]={compteur++, verrouille ?
             (Bras_ObtenirDefaut()==BC_ARRET?3:4) :
-            (actif?2:(!RPiDisponible(now)?0:1))};
+            ((actif || ElevationCAN_Active())?2:(!RPiDisponible(now)?0:1))};
         (void)Empiler(0x041,2,d); emissionDepuis=now;
     }
 }
@@ -139,6 +144,14 @@ void BrasCAN_Recevoir(const BrasCANTrame *t, uint32_t now)
     }
     BrasCAN_Update(now); /* Capture la fin AVANT une nouvelle commande. */
     if (nombre>=FILE_TX-8U) return; /* Transport sature : arret deja verrouille. */
+    if (t->id==0x110 || t->id==0x210) {
+        ElevationCAN_Orientation(t, now);
+        return;
+    }
+    if (t->id==0x100) {
+        ElevationCAN_Recevoir(t, !verrouille && RPiDisponible(now));
+        return;
+    }
     if (t->id==0x050) {
         if (t->dlc!=2) return;
         bool ok=t->data[1]==1 && RPiDisponible(now) && !actif &&

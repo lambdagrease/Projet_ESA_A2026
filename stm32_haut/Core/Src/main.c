@@ -27,6 +27,9 @@
 #include "bras_can.h"
 #include "bras_can_hal.h"
 #include "rotation.h"
+#include "elevation_can.h"
+#include "usbd_cdc_if.h"
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -80,9 +83,10 @@ static void MX_TIM4_Init(void);
 /* USER CODE BEGIN 0 */
 bool BrasCAN_ConditionsLocales(void)
 {
-    /* Banc bras : pas de mouvement du stepper et aucune commande en attente.
-       Ajouter les alignements/references T08/T09 avant integration mecanique. */
-    return !Stepper_IsMoving(&moteur_hauteur) &&
+    /* Interverrouillage local : elevation et rotation inactives. */
+    return BrasCAN_HAL_EstSain() &&
+           !ElevationCAN_Active() &&
+           !Stepper_IsMoving(&moteur_hauteur) &&
            moteur_hauteur.queueCount == 0 &&
            !moteur_hauteur.fault &&
            Rotation_GetState() != ROTATION_MOVING &&
@@ -96,6 +100,7 @@ bool BrasCAN_RearmementAutorise(void)
 void BrasCAN_ApresRearmement(void) { confirmationRearmement=false; }
 void BrasCAN_ArreterAutresMoteurs(void)
 {
+    Ascenseur_Interrompre();
     Stepper_Stop(&moteur_hauteur);
     Rotation_Stop();
     confirmationRearmement=false;
@@ -140,9 +145,11 @@ int main(void)
   MX_USB_DEVICE_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+  extern USBD_HandleTypeDef hUsbDeviceFS;
+  uint32_t dernier_usb = 0;
   Stepper_Init(&moteur_hauteur, &htim3, TIM_CHANNEL_3,
                ELEV_DIR_GPIO_Port, ELEV_DIR_Pin);
-  if (!Stepper_SetFrequency(&moteur_hauteur, 200U)) Error_Handler();
+  ElevationCAN_Init(&moteur_hauteur, &hi2c1);
   Rotation_Init();
   BrasCAN_Init(HAL_GetTick());
   brasInitialise=true;
@@ -160,8 +167,14 @@ int main(void)
     /* USER CODE BEGIN 3 */
     BrasCAN_HAL_Update();
     Rotation_Update();
-    Stepper_Update(&moteur_hauteur);
+    ElevationCAN_Update();
     uint32_t maintenant=HAL_GetTick();
+    if (maintenant - dernier_usb >= 500U &&
+        hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) {
+      dernier_usb = maintenant;
+      const char *message = Ascenseur_Message();
+      CDC_Transmit_FS((uint8_t *)message, (uint16_t)strlen(message));
+    }
     GPIO_PinState lecture=HAL_GPIO_ReadPin(B1_GPIO_Port,B1_Pin);
     if (lecture!=boutonBrut) { boutonBrut=lecture; boutonDepuis=maintenant; }
     if ((uint32_t)(maintenant-boutonDepuis)>=30U && boutonStable!=boutonBrut) {
@@ -248,7 +261,7 @@ static void MX_CAN1_Init(void)
   hcan1.Init.AutoWakeUp = DISABLE;
   hcan1.Init.AutoRetransmission = ENABLE;
   hcan1.Init.ReceiveFifoLocked = DISABLE;
-  hcan1.Init.TransmitFifoPriority = DISABLE;
+  hcan1.Init.TransmitFifoPriority = ENABLE;
   if (HAL_CAN_Init(&hcan1) != HAL_OK)
   {
     Error_Handler();
@@ -611,6 +624,7 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   if (brasInitialise) {
     Bras_SignalerDefaut(BC_TRANSPORT);
+    Ascenseur_Interrompre();
     Stepper_Stop(&moteur_hauteur);
     Rotation_Stop();
   }

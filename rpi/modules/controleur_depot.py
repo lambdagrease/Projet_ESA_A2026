@@ -21,7 +21,8 @@ class Preparation:
 
 class ControleurDepot:
     def __init__(self, envoyer, debut_facturation, horloge=monotonic,
-                 delai_mouvement=30, delai_ir=5):
+                 delai_mouvement=30, delai_ir=5, *, physique=False):
+        self.physique = physique
         self.envoyer = envoyer
         self.debut_facturation = debut_facturation
         self.horloge = horloge
@@ -44,14 +45,19 @@ class ControleurDepot:
         self.indice_ir = indice_ir
         self.confirme = False
         self.ir_present = False
-        self.etapes = iter([
+        etapes = [
             ("verifier_bras_retracte", 1), ("verifier_etage", 0),
             ("verifier_orientation", 0), ("deployer", 2), ("soulever", None),
             ("retracter", 1), ("verifier_bras_retracte", 1),
             ("aller_etage", etage), ("tourner", position), ("deployer", 2),
             ("abaisser", None), ("attendre_ir", None), ("retracter", 1),
             ("tourner", 0), ("aller_etage", 0),
-        ])
+        ]
+        if self.physique:
+            # Relire T09 après chaque déploiement, juste avant la course courte.
+            etapes.insert(4, ("verifier_orientation", 0))
+            etapes.insert(11, ("verifier_orientation", position))
+        self.etapes = iter(etapes)
         self._avancer()
         return True
 
@@ -67,9 +73,17 @@ class ControleurDepot:
                 self._confirmer()
         else:
             self.etat = "mouvement"
-            self.numero += 1
+            self.numero = (self.numero + 1) % 255
             self.commande = Commande(self.numero, action, cible)
-            self.echeance = self.horloge() + self.delai_mouvement
+            delai = self.delai_mouvement
+            if self.physique:
+                if action == "aller_etage":
+                    delai = 360
+                elif action.startswith("verifier"):
+                    delai = 2
+                elif action in ("soulever", "abaisser"):
+                    delai = 7
+            self.echeance = self.horloge() + delai
             try:
                 self.envoyer(self.commande)
             except OSError as erreur:
