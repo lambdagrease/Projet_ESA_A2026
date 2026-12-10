@@ -266,6 +266,12 @@ def main():
                 else None
             )
         )
+        # T11 : observation physique, sans lancement du cycle.
+        if not simulation and transport is not None:
+            from modules.diagnostic_t11_qt import DiagnosticT11Qt
+            diagnostic_t11 = DiagnosticT11Qt(transport, depot.page)
+            app.aboutToQuit.connect(diagnostic_t11.arreter)
+
         gestion_depot = None
 
         if simulation:

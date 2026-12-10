@@ -46,6 +46,9 @@ class DepotCAN:
         self.ir_libre = False
         self.mouvement = False
         self.compteur_ir = None
+        self.etat_places = None
+        self.derniere_mesure_ir = None
+        self.prochaine_lecture_ir = 0
         self.etat_stm = None
         self.compteur_heartbeat = 0
         self.prochain_heartbeat = 0
@@ -93,13 +96,11 @@ class DepotCAN:
         )
 
     def supervision_valide(self):
-        return (
-            self.heartbeat is not None
-            and not self.heartbeat_expire()
-            and self.ctrl.etat != "defaut"
-        )
+        return self.communication_valide() and self.ctrl.etat != "defaut"
 
     def emettre(self, ident, data):
+        if not 0 <= ident <= 0x7FF or len(data) > 8:
+            raise ValueError("Trame CAN standard invalide")
         if self.bus.send(TRAME.pack(ident, len(data), data)) != TRAME.size:
             raise OSError("Trame incomplète")
 
@@ -124,6 +125,9 @@ class DepotCAN:
             self.etat_stm = data[1]
             self.heartbeat = time.monotonic()
 
+            if self.etat_stm == 0 and self.ctrl.etat == "repos":
+                return  # Communication presente, mecanique non autorisee.
+
             if self.etat_stm not in (1, 2):
                 raise RuntimeError(
                     f"STM Haut indisponible : état {self.etat_stm}"
@@ -132,27 +136,8 @@ class DepotCAN:
             if self.ctrl.etat == "repos" and self.etat_stm == 2:
                 raise RuntimeError("STM Haut occupé")
 
-        if ident == 0x301 and len(data) == 4:
-            if data[3] != 1:
-                if self.ctrl.etat == "repos":
-                    self.ir_libre = False
-                    return
-                raise RuntimeError("État global IR invalide")
-            presence = (data[self.indice // 8] >> (self.indice % 8)) & 1
-            data = bytes((self.indice, presence, data[2]))
-            ident = 0x300
-        if ident == 0x300 and len(data) == 3 and data[0] == self.indice:
-            if data[1] > 1:
-                raise ValueError("Présence IR invalide")
-            if data[2] == self.compteur_ir:
-                return
-            self.compteur_ir = data[2]
-            if self.ctrl.etat == "repos":
-                if data[1]:
-                    raise RuntimeError("Place occupée")
-                self.ir_libre = True
-            else:
-                self.ctrl.presence_ir(self.indice, bool(data[1]))
+        if ident in (0x300, 0x301):
+            self.recevoir_ir(ident, data)
             return
         cmd = self.ctrl.commande
         if not cmd or ident != COMMANDES[cmd.action][0] + 0x100:
@@ -172,6 +157,64 @@ class DepotCAN:
                 raise RuntimeError("Étage ou fiabilité incorrecte")
         self.ctrl.reponse(cmd.numero, "termine", position)
 
+    def invalider_ir(self, motif):
+        self.ir_libre = False
+        self.etat_places = None
+        self.compteur_ir = None
+        self.derniere_mesure_ir = None
+        if self.ctrl.etat not in ("repos", "termine"):
+            self.ctrl.arreter(motif)
+            raise RuntimeError(motif)
+
+    def ir_recente(self):
+        return (self.derniere_mesure_ir is not None and
+                time.monotonic() - self.derniere_mesure_ir < 2.0)
+
+    def recevoir_ir(self, ident, data):
+        # 0x301 est un instantane complet, 0x300 un evenement du groupe.
+        # Le compteur est commun aux 14 places, pas a chaque indice.
+        if ident == 0x301:
+            if len(data) != 4 or data[3] != 1 or data[1] & 0xC0:
+                self.invalider_ir("Etat global IR invalide")
+                return
+            nouveau = [bool(data[i // 8] & (1 << (i % 8))) for i in range(14)]
+            compteur = data[2]
+            if (self.etat_places is not None and compteur == self.compteur_ir
+                    and nouveau != self.etat_places):
+                self.invalider_ir("Etats IR contradictoires pour un meme compteur")
+                return
+            if (self.etat_places is not None and compteur != self.compteur_ir
+                    and self.ctrl.etat not in ("repos", "termine")):
+                self.invalider_ir("Instantane IR apres perte d'evenement")
+                return
+            self.etat_places = nouveau
+            self.compteur_ir = compteur
+            self.derniere_mesure_ir = time.monotonic()
+        else:
+            if len(data) != 3 or data[0] >= 14 or data[1] not in (0, 1):
+                self.invalider_ir("Evenement IR invalide")
+                return
+            indice, presence, compteur = data
+            if self.etat_places is None:
+                return  # attendre un etat complet valide
+            presence = bool(presence)
+            if compteur == self.compteur_ir:
+                if self.etat_places[indice] != presence:
+                    self.invalider_ir("Evenements IR contradictoires")
+                return
+            if compteur != (self.compteur_ir + 1) % 256:
+                self.invalider_ir("Perte de sequence IR")
+                return
+            self.compteur_ir = compteur
+            self.etat_places[indice] = presence
+        present = self.etat_places[self.indice]
+        if self.ctrl.etat == "repos":
+            self.ir_libre = not present
+            if present:
+                raise RuntimeError("Place occupee")
+        else:
+            self.ctrl.presence_ir(self.indice, present)
+
     def executer(self, numero, indice, preparation):
         ligne = self.transactions.obtenir_transaction(numero)
         if not ligne or ligne["etat"] != "CREEE":
@@ -190,15 +233,25 @@ class DepotCAN:
                 if self.heartbeat_expire():
                     raise RuntimeError("Heartbeat STM Haut perdu")
 
-                self.envoyer_heartbeat()
+                # Aucun 0x040 ici : le proprietaire supervise du heartbeat
+                # est externe, selon le contrat historique de ce module.
+                # Le diagnostic a etat 00 ne doit jamais concurrencer ce service.
+                maintenant = time.monotonic()
+                if maintenant >= self.prochaine_lecture_ir:
+                    self.emettre(0x302, b"\x01")
+                    self.prochaine_lecture_ir = maintenant + 0.5
+                if self.ctrl.etat != "repos" and not self.ir_recente():
+                    raise RuntimeError("Etat complet IR trop ancien")
 
                 if self.ctrl.etat == "repos":
                     if time.monotonic() >= limite:
                         raise TimeoutError(
-                            "Attente du heartbeat 041 et de la place libre 300/301"
+                            f"Conditions T11 non satisfaites : STM={self.etat_stm}, "
+                            f"communication={self.communication_valide()}, "
+                            f"place_libre={self.ir_libre}, IR_recent={self.ir_recente()}"
                         )
 
-                    if self.mecanique_disponible() and self.ir_libre:
+                    if self.mecanique_disponible() and self.ir_libre and self.ir_recente():
                         if not self.ctrl.demarrer(
                             numero,
                             self.etage,
@@ -218,12 +271,20 @@ class DepotCAN:
                     trame = self.bus.recv(TRAME.size)
                 except socket.timeout:
                     continue
+                if len(trame) != TRAME.size:
+                    raise RuntimeError("Trame SocketCAN de taille invalide")
                 ident, taille, data = TRAME.unpack(trame)
-                if taille <= 8:
+                if ident <= 0x7FF and taille <= 8:
                     self.recevoir(ident, data[:taille])
+        except (Exception, KeyboardInterrupt) as erreur:
+            self.ctrl.arreter(str(erreur) or "Interruption utilisateur")
+            raise
         finally:
             if self.mouvement and self.ctrl.etat != "termine":
-                self.emettre(0x001, bytes((0, 3, 0)))
+                try:
+                    self.emettre(0x001, bytes((0, 3, 0)))
+                except OSError as erreur:
+                    print(f"[T11] Envoi arret impossible : {erreur}", flush=True)
         print("Rangement confirmé et retour à l’origine terminé.")
 
 
