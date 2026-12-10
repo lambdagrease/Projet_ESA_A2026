@@ -94,15 +94,9 @@ void ElevationCAN_Recevoir(const BrasCANTrame *t, bool autorise)
         if (!autorise || cible != 0 || ElevationCAN_Active() || !aligne ||
             HAL_GetTick() - depuis_rotation >= 2000U ||
             !Ascenseur_LirePosition(&niveau) ||
-<<<<<<< HEAD
             !((niveau == 0 && orientation == 0) ||
             (niveau >= 1 && niveau <= 2 &&
             orientation >= 1 && orientation <= 7)) ||
-=======
-			!((niveau == 0 && orientation == 0) ||
-			  (niveau >= 1 && niveau <= 2 &&
-			   orientation >= 1 && orientation <= 7)) ||
->>>>>>> 02f77a94bfa4ede0fad9edbf4f65aa311464901c
             !Ascenseur_MouvementCourt(lever)) {
             publier(seq, 0, BC_CONDITIONS);
             return;
