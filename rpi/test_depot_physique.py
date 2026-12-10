@@ -1,6 +1,7 @@
 import unittest
 import fcntl
 import tempfile
+import time
 from pathlib import Path
 
 from unittest.mock import MagicMock
@@ -21,6 +22,55 @@ class EssaiDepotPhysique(unittest.TestCase):
 
         self.depot.etage = 2
         self.depot.indice = 9
+        
+    def test_heartbeat_expire(self):
+        self.depot.heartbeat = time.monotonic()
+        self.assertFalse(self.depot.heartbeat_expire())
+
+        self.depot.heartbeat = time.monotonic() - 1.6
+        self.assertTrue(self.depot.heartbeat_expire())
+    
+    def test_supervision(self):
+        self.assertFalse(self.depot.supervision_valide())
+
+        self.depot.heartbeat = time.monotonic()
+        self.assertTrue(self.depot.supervision_valide())
+
+        self.depot.ctrl.etat = "defaut"
+        self.assertFalse(self.depot.supervision_valide())
+
+    def test_emission_heartbeat(self):
+        self.bus.send.return_value = 16
+
+        self.depot.envoyer_heartbeat()
+
+        trame = self.bus.send.call_args.args[0]
+
+        import struct
+
+        identifiant, dlc, data = struct.unpack(
+            "=IB3x8s", trame
+        )
+
+        self.assertEqual(identifiant, 0x040)
+        self.assertEqual(dlc, 2)
+        self.assertEqual(data[:2], bytes((0, 0)))
+        self.assertEqual(self.depot.compteur_heartbeat, 1)
+
+    def test_heartbeat_sur_defaut(self):
+        self.depot.ctrl.etat = "defaut"
+
+        self.depot.envoyer_heartbeat()
+
+        self.bus.send.assert_not_called()
+
+
+    def test_heartbeat_sur_expiration(self):
+        self.depot.heartbeat = time.monotonic() - 1.6
+
+        self.depot.envoyer_heartbeat()
+
+        self.bus.send.assert_not_called()
 
     def test_ir_invalide(self):
         self.depot.recevoir(

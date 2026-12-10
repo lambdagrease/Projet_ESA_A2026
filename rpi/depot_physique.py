@@ -46,6 +46,58 @@ class DepotCAN:
         self.ir_libre = False
         self.mouvement = False
         self.compteur_ir = None
+        self.etat_stm = None
+        self.compteur_heartbeat = 0
+        self.prochain_heartbeat = 0
+        self.etat_rpi = 0
+
+    def heartbeat_expire(self):
+        return (
+            self.heartbeat is not None
+            and time.monotonic() - self.heartbeat >= 1.5
+        )
+    
+    def envoyer_heartbeat(self):
+        maintenant = time.monotonic()
+
+        if self.ctrl.etat == "defaut":
+            return
+
+        if self.heartbeat_expire():
+            return
+
+        if maintenant < self.prochain_heartbeat:
+            return
+
+        self.emettre(
+            0x040,
+            bytes((self.compteur_heartbeat, 0))
+        )
+
+        self.compteur_heartbeat = (
+            self.compteur_heartbeat + 1
+        ) % 256
+
+        self.prochain_heartbeat = maintenant + 0.5
+
+    def communication_valide(self):
+        return (
+            self.heartbeat is not None
+            and not self.heartbeat_expire()
+        )
+    def mecanique_disponible(self):
+        return (
+            self.communication_valide()
+            and self.etat_stm == 1
+            and self.ctrl.etat != "defaut"
+        )
+
+    def supervision_valide(self):
+        return (
+            self.heartbeat is not None
+            and not self.heartbeat_expire()
+            and self.ctrl.etat != "defaut"
+        )
 
     def emettre(self, ident, data):
         if self.bus.send(TRAME.pack(ident, len(data), data)) != TRAME.size:
@@ -66,12 +118,20 @@ class DepotCAN:
         if (1 <= ident <= 4 and len(data) == 3) or (
                 0x10 <= ident <= 0x13 and len(data) == 4 and data[2] == 2):
             raise RuntimeError("Arrêt ou défaut reçu")
+        
         if ident == 0x041 and len(data) == 2:
-            if data[1] not in (1, 2):
-                raise RuntimeError("STM Haut indisponible ou verrouillé")
-            if self.ctrl.etat == "repos" and data[1] == 2:
-                raise RuntimeError("STM Haut occupé")
+
+            self.etat_stm = data[1]
             self.heartbeat = time.monotonic()
+
+            if self.etat_stm not in (1, 2):
+                raise RuntimeError(
+                    f"STM Haut indisponible : état {self.etat_stm}"
+                )
+
+            if self.ctrl.etat == "repos" and self.etat_stm == 2:
+                raise RuntimeError("STM Haut occupé")
+
         if ident == 0x301 and len(data) == 4:
             if data[3] != 1:
                 if self.ctrl.etat == "repos":
@@ -123,16 +183,36 @@ class DepotCAN:
         try:
             while self.ctrl.etat != "termine":
                 self.ctrl.mettre_a_jour()
+
                 if self.ctrl.etat == "defaut":
                     raise RuntimeError(self.ctrl.erreur)
-                if self.heartbeat is not None and time.monotonic() - self.heartbeat >= 1.5:
+
+                if self.heartbeat_expire():
                     raise RuntimeError("Heartbeat STM Haut perdu")
+
+                self.envoyer_heartbeat()
+
                 if self.ctrl.etat == "repos":
                     if time.monotonic() >= limite:
-                        raise TimeoutError("Attente du heartbeat 041 et de la place libre 300/301")
-                    if self.heartbeat is not None and self.ir_libre:
-                        if not self.ctrl.demarrer(numero, self.etage, position, self.indice, preparation):
-                            raise RuntimeError("Préparation incomplète")
+                        raise TimeoutError(
+                            "Attente du heartbeat 041 et de la place libre 300/301"
+                        )
+
+                    if self.mecanique_disponible() and self.ir_libre:
+                        if not self.ctrl.demarrer(
+                            numero,
+                            self.etage,
+                            position,
+                            self.indice,
+                            preparation
+                        ):
+                            raise TimeoutError(
+                                f"Conditions T11 non satisfaites : "
+                                f"communication={self.communication_valide()}, "
+                                f"etat_stm={self.etat_stm}, "
+                                f"place_libre={self.ir_libre}"
+                            )
+
                         continue
                 try:
                     trame = self.bus.recv(TRAME.size)
