@@ -23,7 +23,9 @@ from modules.gestion_billets import GestionBillets
 from modules.gestion_comptes import GestionComptes, ComptesT04
 from modules.surveillance_rfid import SurveillanceRFID
 from modules.simulation_rfid import BancRFID
-from modules.gestion_elevation import GestionElevation
+from PyQt6.QtCore import QTimer
+from retrait_physique import RetraitCAN
+from depot_physique import destination
 
 
 def initialiser_can(app, fenetre, simulation):
@@ -68,13 +70,6 @@ def initialiser_can(app, fenetre, simulation):
         gestion_luminosite.consigne_calculee.connect(
             fenetre.afficher_luminosite
         )
-        elevation = GestionElevation(transport, parent=fenetre)
-        elevation.etage_atteint.connect(
-            lambda etage: print(f"Ascenseur arrivé à l’étage {etage}.")
-        )
-        elevation.trajet_echoue.connect(
-            lambda message: print(f"Échec du trajet : {message}")
-        )
 
         gestion_luminosite.consigne_calculee.connect(
             transport.envoyer_eclairage_borne
@@ -106,6 +101,68 @@ def initialiser_can(app, fenetre, simulation):
 
     return transport
 
+def traiter_paiement_retrait(numero, transactions, retrait):
+
+    try:
+        ligne = transactions.obtenir_transaction(numero)
+
+        if ligne is None or ligne["etat"] != "PAYEE":
+            print("[T12] Transaction non admissible.")
+            return
+
+        if retrait is None:
+            print("[T12] Transport physique indisponible.")
+            return
+
+        if retrait.ctrl.etat not in ("repos", "termine"):
+            print("[T12] Retrait indisponible.")
+            return
+
+        retrait.synchronisation_ir = False
+        retrait.demander_synchronisation()
+
+        print("[T12] Synchronisation IR demandee.")
+
+        QTimer.singleShot(
+            500,
+            lambda: lancer_retrait(numero, transactions, retrait)
+        )
+
+    except (OSError, ValueError, KeyError, RuntimeError) as erreur:
+        print(f"[T12] Erreur : {erreur}")
+
+
+def lancer_retrait(numero, transactions, retrait):
+
+    try:
+        ligne = transactions.obtenir_transaction(numero)
+
+        if ligne is None or ligne["etat"] != "PAYEE":
+            return
+
+        if not retrait.synchronisation_ir:
+            print("[T12] Aucune synchronisation IR valide.")
+            return
+
+        etage, position, indice = destination(ligne["place"])
+
+        accepte = retrait.demarrer(
+            numero=numero,
+            etage=etage,
+            position=position,
+            indice_ir=indice,
+            sortie_libre=retrait.sortie_presente is False,
+            place_occupee=retrait.places_ir[indice] is True,
+            mecanique_disponible=retrait.etat_stm == 1
+        )
+
+        if accepte:
+            print("[T12] Retrait lance.")
+        else:
+            print("[T12] Conditions de retrait non satisfaites.")
+
+    except (OSError, ValueError, KeyError, RuntimeError) as erreur:
+        print(f"[T12] Erreur : {erreur}")
 
 def main():
 
@@ -167,6 +224,35 @@ def main():
         navigation = NavigationTransactions(
             fenetre,
             transactions
+        )
+        retrait = None
+        if not simulation and transport is not None:
+
+            retrait = RetraitCAN(
+                transport.bus,
+                transactions
+            )
+
+            transport.trame_recue.connect(
+                retrait.recevoir
+            )
+
+            minuterie_retrait = QTimer(fenetre)
+            minuterie_retrait.setInterval(50)
+
+            minuterie_retrait.timeout.connect(
+                retrait.mettre_a_jour
+            )
+
+            minuterie_retrait.start()
+
+# T12 - Retrait du vehicule.
+        navigation.paiement_confirme.connect(
+            lambda numero: traiter_paiement_retrait(
+                numero,
+                transactions,
+                retrait
+            )
         )
 
         depot = NavigationReservation(

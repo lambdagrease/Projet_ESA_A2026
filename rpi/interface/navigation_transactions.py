@@ -1,5 +1,5 @@
 """Navigation T04 de la borne. La réservation reste sous la responsabilité de T03."""
-from PyQt6.QtCore import QObject, QTimer
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from interface.page_saisie_billet import PageSaisieBillet
@@ -9,6 +9,7 @@ from interface.page_tarification import PageTarification
 
 
 class NavigationTransactions(QObject):
+    paiement_confirme = pyqtSignal(int)
     def __init__(self, fenetre, gestion):
         super().__init__(fenetre)
         self.fenetre = fenetre
@@ -101,16 +102,31 @@ class NavigationTransactions(QObject):
             self.fenetre.definir_transaction_active(False)
 
     def presenter_carte(self, rfid):
-        """Point d'entrée pour le contrôleur RFID lorsque T02 sera branché."""
-        if self.fenetre.pile.currentWidget() is not self.paiement or not self.garde_eveil:
+        """Traite le paiement RFID et informe T12."""
+
+        if (
+            self.fenetre.pile.currentWidget() is not self.paiement
+            or not self.garde_eveil
+        ):
             return False
+
+        numero = self.numero
+
         try:
-            accepte = self.gestion.confirmer_paiement(self.numero, rfid)
+            accepte = self.gestion.confirmer_paiement(
+                numero, rfid
+            )
+
         except (RuntimeError, OSError, ValueError) as erreur:
             self.accueil_erreur(str(erreur))
             return False
-        self.paiement.signaler_resultat(self.numero, accepte)
+
+        self.paiement.signaler_resultat(numero, accepte)
         self.verifier_paiement()
+
+        if accepte:
+            self.paiement_confirme.emit(numero)
+
         return accepte
 
     def accueil_erreur(self, texte):

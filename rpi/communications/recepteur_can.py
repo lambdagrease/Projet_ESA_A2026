@@ -6,6 +6,12 @@ from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 from .billetterie_can import IMPRESSION_ETAT, decoder_etat
 from .luminosite_can import ID_LUMINOSITE_ETAT, decoder_luminosite
 from .bras_can import BRAS_CMD, BRAS_ETAT, encoder_commande, decoder_etat_bras
+from .rotation_can import (
+    ROTATION_CMD,
+    ROTATION_ETAT,
+    encoder_commande as encoder_commande_rotation,
+    decoder_etat_rotation
+)
 
 
 # Format Linux d'une trame CAN classique :
@@ -18,6 +24,8 @@ class RecepteurCAN(QObject):
     luminosite_recue = pyqtSignal(int)
     impression_etat_recu = pyqtSignal(int, int, int)
     elevation_etat_recu = pyqtSignal(int, int, int, int, int)
+    rotation_etat_recu = pyqtSignal(int, int, int, int)
+    trame_recue = pyqtSignal(int, bytes)
 
     def __init__(self, interface_can, parent=None):
         super().__init__(parent)
@@ -78,6 +86,20 @@ class RecepteurCAN(QObject):
         identifiant, longueur, donnees = TRAME_CAN.unpack(trame)
         if longueur > 8:
             return
+        if identifiant > 0x7FF:
+            return
+
+        if identifiant in (0x300, 0x301):
+            print(
+                f"[DEBUG CAN] {identifiant:03X} : "
+                f"{donnees[:longueur].hex(' ')}",
+                flush=True
+            )
+
+        self.trame_recue.emit(
+            identifiant,
+            donnees[:longueur]
+        )
         # Comparaisons exactes : les drapeaux RTR/ERR/EFF ne sont pas acceptes.
         if identifiant == BRAS_ETAT:
             try:
@@ -86,6 +108,17 @@ class RecepteurCAN(QObject):
                 print(f"Etat bras invalide : {erreur}")
                 return
             self.bras_etat_recu.emit(*etat)
+            return
+        if identifiant == ROTATION_ETAT:
+            try:
+                etat = decoder_etat_rotation(
+                    donnees[:longueur]
+                )
+            except ValueError as erreur:
+                print(f"Etat rotation invalide : {erreur}")
+                return
+
+            self.rotation_etat_recu.emit(*etat)
             return
         
         if identifiant == 0x200:
@@ -115,6 +148,15 @@ class RecepteurCAN(QObject):
     def envoyer_commande_bras(self, sequence, action):
         self.envoyer(BRAS_CMD, encoder_commande(sequence, action))
 
+    def envoyer_commande_rotation(
+        self, sequence, action, position=0xFF
+    ):
+        donnees = encoder_commande_rotation(
+            sequence, action, position
+        )
+
+        self.envoyer(ROTATION_CMD, donnees)
+        
     def envoyer_eclairage_borne(self, pourcentage: int) -> None:
         if not 0 <= pourcentage <= 100:
             raise ValueError(f"Consigne hors plage : {pourcentage} %")
