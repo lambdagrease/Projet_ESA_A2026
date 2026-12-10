@@ -4,7 +4,7 @@
 from uuid import uuid4
 from datetime import datetime
 
-from PyQt6.QtCore import QObject, QTimer
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from interface.page_confirmation_depot import PageConfirmationDepot
 from interface.page_reservation import PageReservation
@@ -16,6 +16,7 @@ from modules.gestion_reservation import GestionReservation
 
 class NavigationReservation(QObject):
 
+    rangement_demande = pyqtSignal(int)
     def __init__(self, fenetre, transactions, billets=None,
                  *, comptes=None, rangement_simule=None):
 
@@ -109,6 +110,46 @@ class NavigationReservation(QObject):
         )
 
         self.actualiser()
+
+    def afficher_rangement(self, message):
+        self.confirmation.afficher_message(message)
+        self.confirmation.autoriser_confirmation_billet(False)
+
+    def rangement_termine(self, succes, message):
+
+        self.confirmation.afficher_message(message)
+
+        if not succes:
+            return
+
+        if self.rangement_simule is None:
+            return
+
+        try:
+            confirme = self.rangement_simule(
+                self.transactions,
+                self.numero
+            )
+
+        except (OSError, ValueError) as erreur:
+
+            self.confirmation.afficher_message(
+                f"Rangement simulé impossible : {erreur}"
+            )
+
+            return
+
+        if not confirme:
+            self.confirmation.afficher_message(
+                "Rangement simulé non confirmé."
+            )
+            return
+
+        self.gestion.terminer_session(self.session)
+
+        self.reinitialiser()
+
+        self.fenetre.afficher_accueil()
 
     def conditions_banc(self, place, session):
 
@@ -380,7 +421,12 @@ class NavigationReservation(QObject):
     def remettre_billet(self):
 
         if self.numero is None:
+            return
 
+        if self.rangement_simule is None:
+            self.confirmation.afficher_message(
+                "Rangement physique non disponible."
+            )
             return
 
         if not self.autorisation.demander_ouverture(
@@ -404,38 +450,9 @@ class NavigationReservation(QObject):
 
         self.barriere.fermer()
 
-        if self.rangement_simule is not None:
+        self.confirmation.autoriser_confirmation_billet(False)
 
-            try:
-
-                confirme = self.rangement_simule(
-                    self.transactions,
-                    self.numero
-                )
-
-            except (OSError, ValueError) as erreur:
-
-                self.confirmation.afficher_message(
-                    f"Rangement simulé impossible : {erreur}"
-                )
-
-                return
-
-            if not confirme:
-
-                self.confirmation.afficher_message(
-                    "Rangement simulé non confirmé."
-                )
-
-                return
-
-        self.gestion.terminer_session(
-            self.session
-        )
-
-        self.reinitialiser()
-
-        self.fenetre.afficher_accueil()
+        self.rangement_demande.emit(self.numero)
 
     def reinitialiser(self):
 

@@ -1,7 +1,7 @@
 import socket
 import struct
 
-from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
+from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal, QTimer
 
 from .billetterie_can import IMPRESSION_ETAT, decoder_etat
 from .luminosite_can import ID_LUMINOSITE_ETAT, decoder_luminosite
@@ -30,6 +30,8 @@ class RecepteurCAN(QObject):
     def __init__(self, interface_can, parent=None):
         super().__init__(parent)
         self.sequence_eclairage = 0
+        self.compteur_heartbeat = 0
+        self.etat_rpi = 0
         if not hasattr(socket, "AF_CAN"):
             raise OSError("SocketCAN est disponible sur Linux; utiliser --simuler-depot sur Windows.")
         self.bus = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
@@ -45,6 +47,14 @@ class RecepteurCAN(QObject):
         )
         self.notification.activated.connect(self.lire_trame)
         self.demander_synchronisation()
+        self.minuterie_heartbeat = QTimer(self)
+        self.minuterie_heartbeat.setInterval(500)
+        self.minuterie_heartbeat.timeout.connect(
+            self.envoyer_heartbeat
+        )
+
+        if interface_can == "vcan0":
+            self.minuterie_heartbeat.start()
 
     def envoyer(self, identifiant, donnees):
         if not 0 <= identifiant <= 0x7FF or len(donnees) > 8:
@@ -179,6 +189,25 @@ class RecepteurCAN(QObject):
 
         self.sequence_eclairage = (self.sequence_eclairage + 1) % 256
 
+    def envoyer_heartbeat(self):
+        donnees = bytes((
+            self.compteur_heartbeat,
+            self.etat_rpi
+        ))
+
+        try:
+            self.envoyer(0x040, donnees)
+
+        except OSError as erreur:
+            print(f"Erreur heartbeat : {erreur}")
+            self.minuterie_heartbeat.stop()
+            return
+
+        self.compteur_heartbeat = (
+            self.compteur_heartbeat + 1
+        ) % 256
+
     def fermer(self):
+        self.minuterie_heartbeat.stop()
         self.notification.setEnabled(False)
         self.bus.close()

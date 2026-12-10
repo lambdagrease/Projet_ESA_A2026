@@ -21,6 +21,7 @@ from modules.gestion_luminosite import GestionLuminosite
 from modules.gestion_transactions import GestionTransactions
 from modules.gestion_billets import GestionBillets
 from modules.gestion_comptes import GestionComptes, ComptesT04
+from modules.gestion_depot import GestionDepot
 from modules.surveillance_rfid import SurveillanceRFID
 from modules.simulation_rfid import BancRFID
 from PyQt6.QtCore import QTimer
@@ -265,6 +266,29 @@ def main():
                 else None
             )
         )
+        gestion_depot = None
+
+        if simulation:
+            gestion_depot = GestionDepot(
+                transactions,
+                fenetre
+            )
+
+            depot.rangement_demande.connect(
+                gestion_depot.demarrer
+            )
+
+            gestion_depot.progression.connect(
+                depot.afficher_rangement
+            )
+
+            gestion_depot.termine.connect(
+                depot.rangement_termine
+            )
+
+            app.aboutToQuit.connect(
+                gestion_depot.timer.stop
+            )
 
         # T13 est optionnel : sans --mqtt, lancement historique inchangé.
         if "--mqtt" in sys.argv:
