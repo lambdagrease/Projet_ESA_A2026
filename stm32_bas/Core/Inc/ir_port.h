@@ -22,6 +22,6 @@ void IR_Port_SignalerDefaut(IR_Defaut defaut, uint8_t indice, bool actif);
 bool IR_CAN_CommunEnvoyer(uint16_t id, uint8_t dlc, const uint8_t *data);
 void IR_DefautCommun(IR_Defaut defaut, uint8_t indice, bool actif);
 /* Variables de diagnostic accessibles dans le debogueur. */
-extern volatile uint8_t ir_raw[14], ir_raw_valid[14];
+extern volatile uint8_t ir_raw[15], ir_raw_valid[15];
 extern volatile uint32_t ir_read_count, ir_i2c_errors;
 #endif

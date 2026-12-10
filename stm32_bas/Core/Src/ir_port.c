@@ -24,7 +24,7 @@ static Carte *active;
 static uint8_t indexActif, canal;
 static uint32_t debutPorteuse;
 static bool pwmDemarre[2];
-volatile uint8_t ir_raw[14], ir_raw_valid[14];
+volatile uint8_t ir_raw[15], ir_raw_valid[15];
 volatile uint32_t ir_read_count, ir_i2c_errors;
 
 uint32_t IR_Port_Millis(void) { return HAL_GetTick(); }
@@ -68,8 +68,8 @@ bool IR_Port_Init(void)
     phase = REPOS;
     active = 0;
     ir_read_count = ir_i2c_errors = 0;
-    for (uint8_t i=0; i<14u; ++i) ir_raw_valid[i]=0;
-    for (uint8_t i=0; i<(IR_MODE_TEST ? 1u : 2u); ++i) {
+    for (uint8_t i=0; i<IR_NB_CAPTEURS; ++i) ir_raw_valid[i]=0;
+    for (uint8_t i=0; i<2u; ++i) {
         Carte *c = &cartes[i];
         c->init_step = 0;
         Porteuse(c, false);
@@ -85,8 +85,16 @@ bool IR_Port_LancerLecture(uint8_t indice)
 {
     if (phase != REPOS || indice >= IR_NB_BALAYAGE) return false;
     indexActif = indice;
-    canal = indice % 7u;
-    active = &cartes[indice / 7u];
+    if (indice == IR_INDICE_RAMPE)
+    {
+        canal = 7u;
+        active = &cartes[0];
+    }
+    else
+    {
+        canal = indice % 7u;
+        active = &cartes[indice / 7u];
+    }
     Porteuse(active, false);
     if (!BusLibre(active)) return false;
     if (active->init_step < 4u) {
@@ -170,7 +178,7 @@ bool IR_Port_EnvoyerCAN(uint16_t id, uint8_t dlc, const uint8_t *data)
 }
 void IR_Port_SignalerDefaut(IR_Defaut defaut, uint8_t indice, bool actif)
 {
-    if (defaut == IR_DEFAUT_LECTURE && actif && indice < 14u)
+	if (defaut == IR_DEFAUT_LECTURE && actif && indice < IR_NB_CAPTEURS)
         ir_raw_valid[indice] = 0u;
     IR_DefautCommun(defaut, indice, actif);
 }
