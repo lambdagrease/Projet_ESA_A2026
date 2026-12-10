@@ -175,6 +175,12 @@ class RecepteurCAN(QObject):
 
         self.envoyer(ROTATION_CMD, donnees)
         
+    def prochaine_sequence_led(self):
+        """Compteur commun pour distinguer les ACK des places et des plafonds."""
+        sequence = self.sequence_eclairage
+        self.sequence_eclairage = (sequence + 1) % 256
+        return sequence
+
     def envoyer_place(self, sequence, cible, place, rouge, vert, bleu, clignotement=0):
         self.envoyer(PLACE_CMD, encoder_place(
             sequence, cible, place, rouge, vert, bleu, clignotement))
@@ -189,11 +195,10 @@ class RecepteurCAN(QObject):
         intensite = (pourcentage * 255 + 50) // 100
         for cible in (1, 2):
             try:
-                self.envoyer_eclairage(self.sequence_eclairage, cible,
+                self.envoyer_eclairage(self.prochaine_sequence_led(), cible,
                                        intensite, intensite, intensite)
             except OSError as erreur:
                 print(f"Échec éclairage CAN cible {cible} : {erreur}")
-            self.sequence_eclairage = (self.sequence_eclairage + 1) % 256
 
     def envoyer_heartbeat(self):
         donnees = bytes((
