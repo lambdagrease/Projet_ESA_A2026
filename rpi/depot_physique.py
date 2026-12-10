@@ -53,6 +53,9 @@ class DepotCAN:
         self.compteur_heartbeat = 0
         self.prochain_heartbeat = 0
         self.etat_rpi = 0
+        self.rampe = None
+        self.annulation = lambda: False
+        self.progression = lambda message: None
 
     def heartbeat_expire(self):
         return (
@@ -104,10 +107,45 @@ class DepotCAN:
         if self.bus.send(TRAME.pack(ident, len(data), data)) != TRAME.size:
             raise OSError("Trame incomplète")
 
+    def verifier_annulation(self):
+        if self.annulation():
+            raise RuntimeError("Arrêt demandé par l'opérateur T11")
+
+    def rampe_occupee_recente(self):
+        return (self.rampe is not None and self.rampe[0] is True
+                and time.monotonic() - self.rampe[2] < 2.0)
+
+    def conditions_depart(self):
+        return (self.mecanique_disponible() and self.ir_recente()
+                and self.etat_places is not None and not self.etat_places[self.indice]
+                and self.rampe_occupee_recente())
+
+    def recevoir_rampe(self, ident, data):
+        if ident == 0x310:
+            # Une transition invalide la photographie complète jusqu'à sa relecture.
+            if (len(data) != 3 or data[0] != 0 or data[1] not in (0, 1)
+                    or self.rampe is None or data[2] != self.rampe[1]
+                    or bool(data[1]) != self.rampe[0]):
+                self.rampe = None
+            return
+        if len(data) != 3 or data[0] not in (0, 1) or data[2] != 1:
+            self.rampe = None
+            return
+        present, compteur, _ = data
+        if (self.rampe is not None and self.rampe[1] == compteur
+                and self.rampe[0] != bool(present)):
+            self.rampe = None
+            raise RuntimeError("États de rampe contradictoires")
+        self.rampe = (bool(present), compteur, time.monotonic())
+
     def envoyer(self, cmd):
+        self.verifier_annulation()
         ident, action, param = COMMANDES[cmd.action]
         if not cmd.action.startswith("verifier"):
+            if not self.mouvement and not self.conditions_depart():
+                raise RuntimeError("Conditions physiques de départ perdues avant le premier mouvement")
             self.mouvement = True
+        self.progression(f"T11 : {cmd.action}" + (f" ({cmd.cible})" if cmd.cible is not None else ""))
         print(cmd.numero, cmd.action, cmd.cible, flush=True)
         self.emettre(ident, bytes((cmd.numero, action, cmd.cible if param is None else param)))
 
@@ -136,6 +174,9 @@ class DepotCAN:
             if self.ctrl.etat == "repos" and self.etat_stm == 2:
                 raise RuntimeError("STM Haut occupé")
 
+        if ident in (0x310, 0x311):
+            self.recevoir_rampe(ident, data)
+            return
         if ident in (0x300, 0x301):
             self.recevoir_ir(ident, data)
             return
@@ -225,6 +266,7 @@ class DepotCAN:
         self.emettre(0x080, b"\x01")
         try:
             while self.ctrl.etat != "termine":
+                self.verifier_annulation()
                 self.ctrl.mettre_a_jour()
 
                 if self.ctrl.etat == "defaut":
@@ -238,7 +280,7 @@ class DepotCAN:
                 # Le diagnostic a etat 00 ne doit jamais concurrencer ce service.
                 maintenant = time.monotonic()
                 if maintenant >= self.prochaine_lecture_ir:
-                    self.emettre(0x302, b"\x01")
+                    self.emettre(0x302, b"\xff")
                     self.prochaine_lecture_ir = maintenant + 0.5
                 if self.ctrl.etat != "repos" and not self.ir_recente():
                     raise RuntimeError("Etat complet IR trop ancien")
@@ -248,10 +290,11 @@ class DepotCAN:
                         raise TimeoutError(
                             f"Conditions T11 non satisfaites : STM={self.etat_stm}, "
                             f"communication={self.communication_valide()}, "
-                            f"place_libre={self.ir_libre}, IR_recent={self.ir_recente()}"
+                            f"place_libre={self.ir_libre}, IR_recent={self.ir_recente()}, "
+                            f"rampe_occupee_recente={self.rampe_occupee_recente()}"
                         )
 
-                    if self.mecanique_disponible() and self.ir_libre and self.ir_recente():
+                    if self.conditions_depart():
                         if not self.ctrl.demarrer(
                             numero,
                             self.etage,
@@ -271,6 +314,7 @@ class DepotCAN:
                     trame = self.bus.recv(TRAME.size)
                 except socket.timeout:
                     continue
+                self.verifier_annulation()
                 if len(trame) != TRAME.size:
                     raise RuntimeError("Trame SocketCAN de taille invalide")
                 ident, taille, data = TRAME.unpack(trame)
@@ -288,15 +332,33 @@ class DepotCAN:
         print("Rangement confirmé et retour à l’origine terminé.")
 
 
-def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, interface="can0"):
+from modules.memoire_defauts import MemoireDefauts
+
+
+def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, interface="can0",
+                     *, annulation=None, progression=None):
     """Appel bloquant à exécuter hors du fil graphique Qt."""
     if preparation is None:
         raise ValueError("Préparation du dépôt requise")
     with open(transactions.fichier.parent / "depot_t11.lock", "a+b") as verrou:
         fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
-            bus.bind((interface,))
-            DepotCAN(bus, transactions).executer(numero, indice_ir, preparation)
+        memoire = MemoireDefauts(transactions.fichier.parent)
+        etat_defaut = memoire.lire()
+        if etat_defaut.blocage:
+            raise RuntimeError(etat_defaut.message)
+        try:
+            with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
+                bus.bind((interface,))
+                depot = DepotCAN(bus, transactions)
+                if annulation is not None:
+                    depot.annulation = annulation
+                if progression is not None:
+                    depot.progression = progression
+                depot.executer(numero, indice_ir, preparation)
+        except (Exception, KeyboardInterrupt) as erreur:
+            # Conservateur : toute exception apres acquisition est memorisee.
+            memoire.signaler("T11", str(erreur) or type(erreur).__name__)
+            raise
 
 
 if __name__ == "__main__":

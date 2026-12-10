@@ -5,6 +5,7 @@ import fcntl
 from time import monotonic
 
 from modules.controleur_retrait import ControleurRetrait
+from modules.memoire_defauts import MemoireDefauts
 
 
 
@@ -97,6 +98,11 @@ class RetraitCAN:
             fichier.close()
             raise
 
+        etat_defaut = MemoireDefauts(self.transactions.fichier.parent).lire()
+        if etat_defaut.blocage:
+            fichier.close()
+            print(f"[T12] {etat_defaut.message}")
+            return False
         self.verrou_mecanique = fichier
         return True
 
@@ -152,10 +158,15 @@ class RetraitCAN:
 
     def arret_physique(self):
 
-        self.emettre(
-            0x001,
-            bytes((0, 3, 0))
-        )
+        try:
+            self.emettre(
+                0x001,
+                bytes((0, 3, 0))
+            )
+        finally:
+            MemoireDefauts(self.transactions.fichier.parent).signaler(
+                "T12", self.ctrl.erreur or "Arret physique demande"
+            )
 
     def confirmer_sortie(self, numero):
 

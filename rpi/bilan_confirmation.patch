@@ -1,0 +1,44 @@
+diff --git a/rpi/interface/navigation_reservation.py b/rpi/interface/navigation_reservation.py
+index 638069a..ab3dce6 100644
+--- a/rpi/interface/navigation_reservation.py
++++ b/rpi/interface/navigation_reservation.py
+@@ -29,6 +29,7 @@ class NavigationReservation(QObject):
+         self.rangement_simule = rangement_simule
+         # None : simulation / usage historique ; fonction : lecture IR physique.
+         self.lecture_place_ir = None
++        self.bilan_depot_physique = None
+ 
+         self.sequence_billet = None
+         self.session = None
+@@ -454,9 +455,13 @@ class NavigationReservation(QObject):
+             return
+ 
+         if self.rangement_simule is None:
+-            self.confirmation.afficher_message(
+-                "Rangement physique non disponible."
+-            )
++            # Lecture seule : aucune emission ni modification du billet.
++            message = "Rangement physique non disponible (diagnostic absent)."
++            if self.bilan_depot_physique is not None:
++                message = self.bilan_depot_physique(
++                    self.numero, self.confirmation.zone_libre()
++                )
++            self.confirmation.afficher_message(message)
+             return
+ 
+         if not self.autorisation.demander_ouverture(
+diff --git a/rpi/main.py b/rpi/main.py
+index d37ec2e..1d3bb61 100644
+--- a/rpi/main.py
++++ b/rpi/main.py
+@@ -276,6 +276,10 @@ def main():
+             depot.lecture_place_ir = lambda place: (
+                 diagnostic_t11.diagnostic.etat.bilan(place)["place_libre"]
+             )
++            from modules.bilan_confirmation_t11 import bilan_confirmation
++            depot.bilan_depot_physique = lambda numero, zone: bilan_confirmation(
++                transactions, numero, diagnostic_t11.diagnostic.etat, zone
++            )
+             app.aboutToQuit.connect(diagnostic_t11.arreter)
+ 
+         gestion_depot = None

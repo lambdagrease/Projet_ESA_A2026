@@ -1,0 +1,264 @@
+diff --git a/rpi/depot_physique.py b/rpi/depot_physique.py
+index 77a6a4d..1e6e165 100644
+--- a/rpi/depot_physique.py
++++ b/rpi/depot_physique.py
+@@ -53,6 +53,9 @@ class DepotCAN:
+         self.compteur_heartbeat = 0
+         self.prochain_heartbeat = 0
+         self.etat_rpi = 0
++        self.rampe = None
++        self.annulation = lambda: False
++        self.progression = lambda message: None
+ 
+     def heartbeat_expire(self):
+         return (
+@@ -104,10 +107,45 @@ class DepotCAN:
+         if self.bus.send(TRAME.pack(ident, len(data), data)) != TRAME.size:
+             raise OSError("Trame incomplète")
+ 
++    def verifier_annulation(self):
++        if self.annulation():
++            raise RuntimeError("Arrêt demandé par l'opérateur T11")
++
++    def rampe_occupee_recente(self):
++        return (self.rampe is not None and self.rampe[0] is True
++                and time.monotonic() - self.rampe[2] < 2.0)
++
++    def conditions_depart(self):
++        return (self.mecanique_disponible() and self.ir_recente()
++                and self.etat_places is not None and not self.etat_places[self.indice]
++                and self.rampe_occupee_recente())
++
++    def recevoir_rampe(self, ident, data):
++        if ident == 0x310:
++            # Une transition invalide la photographie complète jusqu'à sa relecture.
++            if (len(data) != 3 or data[0] != 0 or data[1] not in (0, 1)
++                    or self.rampe is None or data[2] != self.rampe[1]
++                    or bool(data[1]) != self.rampe[0]):
++                self.rampe = None
++            return
++        if len(data) != 3 or data[0] not in (0, 1) or data[2] != 1:
++            self.rampe = None
++            return
++        present, compteur, _ = data
++        if (self.rampe is not None and self.rampe[1] == compteur
++                and self.rampe[0] != bool(present)):
++            self.rampe = None
++            raise RuntimeError("États de rampe contradictoires")
++        self.rampe = (bool(present), compteur, time.monotonic())
++
+     def envoyer(self, cmd):
++        self.verifier_annulation()
+         ident, action, param = COMMANDES[cmd.action]
+         if not cmd.action.startswith("verifier"):
++            if not self.mouvement and not self.conditions_depart():
++                raise RuntimeError("Conditions physiques de départ perdues avant le premier mouvement")
+             self.mouvement = True
++        self.progression(f"T11 : {cmd.action}" + (f" ({cmd.cible})" if cmd.cible is not None else ""))
+         print(cmd.numero, cmd.action, cmd.cible, flush=True)
+         self.emettre(ident, bytes((cmd.numero, action, cmd.cible if param is None else param)))
+ 
+@@ -136,6 +174,9 @@ class DepotCAN:
+             if self.ctrl.etat == "repos" and self.etat_stm == 2:
+                 raise RuntimeError("STM Haut occupé")
+ 
++        if ident in (0x310, 0x311):
++            self.recevoir_rampe(ident, data)
++            return
+         if ident in (0x300, 0x301):
+             self.recevoir_ir(ident, data)
+             return
+@@ -225,6 +266,7 @@ class DepotCAN:
+         self.emettre(0x080, b"\x01")
+         try:
+             while self.ctrl.etat != "termine":
++                self.verifier_annulation()
+                 self.ctrl.mettre_a_jour()
+ 
+                 if self.ctrl.etat == "defaut":
+@@ -238,7 +280,7 @@ class DepotCAN:
+                 # Le diagnostic a etat 00 ne doit jamais concurrencer ce service.
+                 maintenant = time.monotonic()
+                 if maintenant >= self.prochaine_lecture_ir:
+-                    self.emettre(0x302, b"\x01")
++                    self.emettre(0x302, b"\xff")
+                     self.prochaine_lecture_ir = maintenant + 0.5
+                 if self.ctrl.etat != "repos" and not self.ir_recente():
+                     raise RuntimeError("Etat complet IR trop ancien")
+@@ -248,10 +290,11 @@ class DepotCAN:
+                         raise TimeoutError(
+                             f"Conditions T11 non satisfaites : STM={self.etat_stm}, "
+                             f"communication={self.communication_valide()}, "
+-                            f"place_libre={self.ir_libre}, IR_recent={self.ir_recente()}"
++                            f"place_libre={self.ir_libre}, IR_recent={self.ir_recente()}, "
++                            f"rampe_occupee_recente={self.rampe_occupee_recente()}"
+                         )
+ 
+-                    if self.mecanique_disponible() and self.ir_libre and self.ir_recente():
++                    if self.conditions_depart():
+                         if not self.ctrl.demarrer(
+                             numero,
+                             self.etage,
+@@ -271,6 +314,7 @@ class DepotCAN:
+                     trame = self.bus.recv(TRAME.size)
+                 except socket.timeout:
+                     continue
++                self.verifier_annulation()
+                 if len(trame) != TRAME.size:
+                     raise RuntimeError("Trame SocketCAN de taille invalide")
+                 ident, taille, data = TRAME.unpack(trame)
+@@ -291,7 +335,8 @@ class DepotCAN:
+ from modules.memoire_defauts import MemoireDefauts
+ 
+ 
+-def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, interface="can0"):
++def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, interface="can0",
++                     *, annulation=None, progression=None):
+     """Appel bloquant à exécuter hors du fil graphique Qt."""
+     if preparation is None:
+         raise ValueError("Préparation du dépôt requise")
+@@ -304,7 +349,12 @@ def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, int
+         try:
+             with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
+                 bus.bind((interface,))
+-                DepotCAN(bus, transactions).executer(numero, indice_ir, preparation)
++                depot = DepotCAN(bus, transactions)
++                if annulation is not None:
++                    depot.annulation = annulation
++                if progression is not None:
++                    depot.progression = progression
++                depot.executer(numero, indice_ir, preparation)
+         except (Exception, KeyboardInterrupt) as erreur:
+             # Conservateur : toute exception apres acquisition est memorisee.
+             memoire.signaler("T11", str(erreur) or type(erreur).__name__)
+diff --git a/rpi/interface/navigation_reservation.py b/rpi/interface/navigation_reservation.py
+index 1f4d827..d18a916 100644
+--- a/rpi/interface/navigation_reservation.py
++++ b/rpi/interface/navigation_reservation.py
+@@ -5,6 +5,7 @@ from uuid import uuid4
+ from datetime import datetime
+ 
+ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
++from PyQt6.QtWidgets import QMessageBox, QPushButton
+ 
+ from interface.page_confirmation_depot import PageConfirmationDepot
+ from interface.page_reservation import PageReservation
+@@ -30,6 +31,9 @@ class NavigationReservation(QObject):
+         # None : simulation / usage historique ; fonction : lecture IR physique.
+         self.lecture_place_ir = None
+         self.bilan_depot_physique = None
++        self.rangement_physique = None
++        self.bouton_arret_physique = None
++        self.depot_physique_interrompu = False
+ 
+         self.sequence_billet = None
+         self.session = None
+@@ -114,6 +118,17 @@ class NavigationReservation(QObject):
+ 
+         self.actualiser()
+ 
++    def raccorder_rangement_physique(self, gestion):
++        self.rangement_physique = gestion
++        self.confirmation.securite.setText("Zone de déplacement dégagée (contrôle opérateur)")
++        self.bouton_arret_physique = QPushButton("Demander l'arrêt T11", self.confirmation)
++        self.bouton_arret_physique.setEnabled(False)
++        self.confirmation.layout().addWidget(self.bouton_arret_physique)
++        self.bouton_arret_physique.clicked.connect(lambda: gestion.arreter())
++        gestion.actif_modifie.connect(self.bouton_arret_physique.setEnabled)
++        gestion.progression.connect(self.confirmation.afficher_message)
++        gestion.termine.connect(self.rangement_termine)
++
+     def afficher_rangement(self, message):
+         self.confirmation.afficher_message(message)
+         self.confirmation.autoriser_confirmation_billet(False)
+@@ -123,9 +138,24 @@ class NavigationReservation(QObject):
+         self.confirmation.afficher_message(message)
+ 
+         if not succes:
++            if self.rangement_physique is not None:
++                self.depot_physique_interrompu = True
++                self.confirmation.autoriser_confirmation_billet(False)
+             return
+ 
+         if self.rangement_simule is None:
++            if self.rangement_physique is None or self.numero is None:
++                return
++            try:
++                ligne = self.transactions.obtenir_transaction(self.numero)
++                if ligne is None or ligne.get("etat") != "EN_STATIONNEMENT":
++                    raise ValueError("Transaction non confirmée par T11")
++            except (OSError, ValueError) as erreur:
++                self.confirmation.afficher_message(f"T11 : {erreur}")
++                return
++            self.gestion.terminer_session(self.session)
++            self.reinitialiser()
++            self.fenetre.afficher_accueil()
+             return
+ 
+         try:
+@@ -209,7 +239,8 @@ class NavigationReservation(QObject):
+         )
+ 
+         self.confirmation.autoriser_confirmation_billet(
+-            self.numero is not None
++            self.numero is not None and not self.depot_physique_interrompu
++            and (self.rangement_physique is None or not self.rangement_physique.actif)
+         )
+ 
+     def reserver(self, place):
+@@ -454,6 +485,27 @@ class NavigationReservation(QObject):
+         if self.numero is None:
+             return
+ 
++        if self.rangement_physique is not None:
++            if self.rangement_physique.actif or self.depot_physique_interrompu:
++                return
++            if not self.confirmation.zone_libre():
++                self.confirmation.afficher_message("T11 : confirmer la zone dégagée.")
++                return
++            confirmation = QMessageBox.question(
++                self.confirmation, "Dépôt réel T11",
++                "Le véhicule est-il entré et placé sur la rampe, la zone est-elle "
++                "dégagée et le banc prêt pour le rangement physique ?",
++                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
++                QMessageBox.StandardButton.No,
++            )
++            if confirmation != QMessageBox.StandardButton.Yes:
++                return
++            if self.rangement_physique.demarrer(
++                    self.numero, zone_confirmee=self.confirmation.zone_libre(),
++                    entree_confirmee=True):
++                self.confirmation.autoriser_confirmation_billet(False)
++            return
++
+         if self.rangement_simule is None:
+             # Lecture seule : aucune emission ni modification du billet.
+             message = "Rangement physique non disponible (diagnostic absent)."
+@@ -497,6 +549,7 @@ class NavigationReservation(QObject):
+         self.rfid = None
+         self.numero = None
+         self.sequence_billet = None
++        self.depot_physique_interrompu = False
+ 
+         self.confirmation.reinitialiser_zone()
+ 
+diff --git a/rpi/main.py b/rpi/main.py
+index 1d3bb61..3acfcaa 100644
+--- a/rpi/main.py
++++ b/rpi/main.py
+@@ -281,6 +281,15 @@ def main():
+                 transactions, numero, diagnostic_t11.diagnostic.etat, zone
+             )
+             app.aboutToQuit.connect(diagnostic_t11.arreter)
++            # Activation explicite : le lancement normal reste en diagnostic seul.
++            if "--depot-physique" in sys.argv:
++                from modules.gestion_depot_physique import GestionDepotPhysique
++                gestion_physique = GestionDepotPhysique(
++                    transactions, diagnostic_t11.diagnostic.etat,
++                    os.getenv("INTERFACE_CAN", "can0"), fenetre
++                )
++                depot.raccorder_rangement_physique(gestion_physique)
++                app.aboutToQuit.connect(gestion_physique.fermer)
+ 
+         gestion_depot = None
+ 

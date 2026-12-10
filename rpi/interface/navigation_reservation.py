@@ -5,6 +5,7 @@ from uuid import uuid4
 from datetime import datetime
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from interface.page_confirmation_depot import PageConfirmationDepot
 from interface.page_reservation import PageReservation
@@ -27,6 +28,12 @@ class NavigationReservation(QObject):
         self.billets = billets
         self.comptes = comptes
         self.rangement_simule = rangement_simule
+        # None : simulation / usage historique ; fonction : lecture IR physique.
+        self.lecture_place_ir = None
+        self.bilan_depot_physique = None
+        self.rangement_physique = None
+        self.bouton_arret_physique = None
+        self.depot_physique_interrompu = False
 
         self.sequence_billet = None
         self.session = None
@@ -111,6 +118,17 @@ class NavigationReservation(QObject):
 
         self.actualiser()
 
+    def raccorder_rangement_physique(self, gestion):
+        self.rangement_physique = gestion
+        self.confirmation.securite.setText("Zone de déplacement dégagée (contrôle opérateur)")
+        self.bouton_arret_physique = QPushButton("Demander l'arrêt T11", self.confirmation)
+        self.bouton_arret_physique.setEnabled(False)
+        self.confirmation.layout().addWidget(self.bouton_arret_physique)
+        self.bouton_arret_physique.clicked.connect(lambda: gestion.arreter())
+        gestion.actif_modifie.connect(self.bouton_arret_physique.setEnabled)
+        gestion.progression.connect(self.confirmation.afficher_message)
+        gestion.termine.connect(self.rangement_termine)
+
     def afficher_rangement(self, message):
         self.confirmation.afficher_message(message)
         self.confirmation.autoriser_confirmation_billet(False)
@@ -120,9 +138,24 @@ class NavigationReservation(QObject):
         self.confirmation.afficher_message(message)
 
         if not succes:
+            if self.rangement_physique is not None:
+                self.depot_physique_interrompu = True
+                self.confirmation.autoriser_confirmation_billet(False)
             return
 
         if self.rangement_simule is None:
+            if self.rangement_physique is None or self.numero is None:
+                return
+            try:
+                ligne = self.transactions.obtenir_transaction(self.numero)
+                if ligne is None or ligne.get("etat") != "EN_STATIONNEMENT":
+                    raise ValueError("Transaction non confirmée par T11")
+            except (OSError, ValueError) as erreur:
+                self.confirmation.afficher_message(f"T11 : {erreur}")
+                return
+            self.gestion.terminer_session(self.session)
+            self.reinitialiser()
+            self.fenetre.afficher_accueil()
             return
 
         try:
@@ -151,11 +184,26 @@ class NavigationReservation(QObject):
 
         self.fenetre.afficher_accueil()
 
+    def motif_place_ir(self, place):
+        """Refus commercial uniquement : ne donne aucune autorisation moteur."""
+        if self.lecture_place_ir is None:
+            return None
+        try:
+            libre = self.lecture_place_ir(place)
+        except (OSError, ValueError):
+            libre = None
+        if libre is True:
+            return None
+        if libre is False:
+            return f"{place} : place occupée selon les IR."
+        return f"{place} : état IR inconnu ou expiré."
+
     def conditions_banc(self, place, session):
 
         return (
             session == self.session
             and self.rfid is not None
+            and self.motif_place_ir(place) is None
         )
 
     def creer_billet(self, place, session):
@@ -191,7 +239,8 @@ class NavigationReservation(QObject):
         )
 
         self.confirmation.autoriser_confirmation_billet(
-            self.numero is not None
+            self.numero is not None and not self.depot_physique_interrompu
+            and (self.rangement_physique is None or not self.rangement_physique.actif)
         )
 
     def reserver(self, place):
@@ -203,6 +252,11 @@ class NavigationReservation(QObject):
                 "une autre place."
             )
 
+            return
+
+        motif = self.motif_place_ir(place)
+        if motif is not None:
+            self.page.afficher_message(motif)
             return
 
         session = str(uuid4())
@@ -338,6 +392,14 @@ class NavigationReservation(QObject):
 
             return
 
+        reservation = self.gestion.reservations.get(self.session)
+        if reservation is None:
+            return
+        motif = self.motif_place_ir(reservation["place"])
+        if motif is not None:
+            self.confirmation.afficher_message(motif)
+            return
+
         try:
 
             numero = self.gestion.confirmer_depot(
@@ -423,10 +485,35 @@ class NavigationReservation(QObject):
         if self.numero is None:
             return
 
-        if self.rangement_simule is None:
-            self.confirmation.afficher_message(
-                "Rangement physique non disponible."
+        if self.rangement_physique is not None:
+            if self.rangement_physique.actif or self.depot_physique_interrompu:
+                return
+            if not self.confirmation.zone_libre():
+                self.confirmation.afficher_message("T11 : confirmer la zone dégagée.")
+                return
+            confirmation = QMessageBox.question(
+                self.confirmation, "Dépôt réel T11",
+                "Le véhicule est-il entré et placé sur la rampe, la zone est-elle "
+                "dégagée et le banc prêt pour le rangement physique ?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
             )
+            if confirmation != QMessageBox.StandardButton.Yes:
+                return
+            if self.rangement_physique.demarrer(
+                    self.numero, zone_confirmee=self.confirmation.zone_libre(),
+                    entree_confirmee=True):
+                self.confirmation.autoriser_confirmation_billet(False)
+            return
+
+        if self.rangement_simule is None:
+            # Lecture seule : aucune emission ni modification du billet.
+            message = "Rangement physique non disponible (diagnostic absent)."
+            if self.bilan_depot_physique is not None:
+                message = self.bilan_depot_physique(
+                    self.numero, self.confirmation.zone_libre()
+                )
+            self.confirmation.afficher_message(message)
             return
 
         if not self.autorisation.demander_ouverture(
@@ -462,6 +549,7 @@ class NavigationReservation(QObject):
         self.rfid = None
         self.numero = None
         self.sequence_billet = None
+        self.depot_physique_interrompu = False
 
         self.confirmation.reinitialiser_zone()
 

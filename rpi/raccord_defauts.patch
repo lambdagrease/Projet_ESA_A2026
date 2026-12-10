@@ -1,0 +1,79 @@
+diff --git a/depot_physique.py b/depot_physique.py
+index fffcad3..05f09aa 100644
+--- a/depot_physique.py
++++ b/depot_physique.py
+@@ -227,15 +227,27 @@ class DepotCAN:
+         print("Rangement confirmé et retour à l’origine terminé.")
+ 
+ 
++from modules.memoire_defauts import MemoireDefauts
++
++
+ def deposer_vehicule(transactions, numero, indice_ir=None, preparation=None, interface="can0"):
+     """Appel bloquant à exécuter hors du fil graphique Qt."""
+     if preparation is None:
+         raise ValueError("Préparation du dépôt requise")
+     with open(transactions.fichier.parent / "depot_t11.lock", "a+b") as verrou:
+         fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+-        with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
+-            bus.bind((interface,))
+-            DepotCAN(bus, transactions).executer(numero, indice_ir, preparation)
++        memoire = MemoireDefauts(transactions.fichier.parent)
++        etat_defaut = memoire.lire()
++        if etat_defaut.blocage:
++            raise RuntimeError(etat_defaut.message)
++        try:
++            with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as bus:
++                bus.bind((interface,))
++                DepotCAN(bus, transactions).executer(numero, indice_ir, preparation)
++        except (Exception, KeyboardInterrupt) as erreur:
++            # Conservateur : toute exception apres acquisition est memorisee.
++            memoire.signaler("T11", str(erreur) or type(erreur).__name__)
++            raise
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/retrait_physique.py b/retrait_physique.py
+index e09f04d..acee80a 100644
+--- a/retrait_physique.py
++++ b/retrait_physique.py
+@@ -5,6 +5,7 @@ import fcntl
+ from time import monotonic
+ 
+ from modules.controleur_retrait import ControleurRetrait
++from modules.memoire_defauts import MemoireDefauts
+ 
+ 
+ 
+@@ -97,6 +98,11 @@ class RetraitCAN:
+             fichier.close()
+             raise
+ 
++        etat_defaut = MemoireDefauts(self.transactions.fichier.parent).lire()
++        if etat_defaut.blocage:
++            fichier.close()
++            print(f"[T12] {etat_defaut.message}")
++            return False
+         self.verrou_mecanique = fichier
+         return True
+ 
+@@ -152,10 +158,15 @@ class RetraitCAN:
+ 
+     def arret_physique(self):
+ 
+-        self.emettre(
+-            0x001,
+-            bytes((0, 3, 0))
+-        )
++        try:
++            self.emettre(
++                0x001,
++                bytes((0, 3, 0))
++            )
++        finally:
++            MemoireDefauts(self.transactions.fichier.parent).signaler(
++                "T12", self.ctrl.erreur or "Arret physique demande"
++            )
+ 
+     def confirmer_sortie(self, numero):
+ 

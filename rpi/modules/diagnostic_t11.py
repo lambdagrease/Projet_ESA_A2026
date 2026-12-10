@@ -13,7 +13,7 @@ class DiagnosticT11:
     def demander_ir(self):
         self.envoyer(0x302, b'\xff')
 
-    def texte(self):
+    def texte(self, place="E1.3"):
         bilans = [self.etat.bilan(f'E{e}.{p}') for e in (1, 2) for p in range(1, 8)]
         b = bilans[0]
         libres = sum(x['place_libre'] is True for x in bilans)
@@ -28,4 +28,16 @@ class DiagnosticT11:
                 f"Dernières réponses : bras rétracté {rep(b['derniere_reponse_bras_retracte'])} | "
                 f"étage 0 {rep(b['derniere_reponse_etage_0'])} | "
                 f"LOAD {rep(b['derniere_reponse_rotation_load'])}\n"
-                f"Conflits IR détectés : {', '.join(b['conflits_ir']) or 'aucun observé'}")
+                f"Conflits IR détectés : {', '.join(b['conflits_ir']) or 'aucun observé'}\n"
+                + self.texte_conditions(place))
+
+    def texte_conditions(self, place):
+        """Bilan de lecture, jamais une autorisation de déplacement."""
+        b = self.etat.bilan(place)
+        def rep(v):
+            return 'inconnu' if v is None else ('oui' if v else 'non')
+        return (f"Conditions observées — {place} (diagnostic seulement)\n"
+                f"Place libre : {rep(b['place_libre'])} | "
+                f"Véhicule sur rampe : {rep(b['rampe_occupee'])}\n"
+                "Entrée et confirmation utilisateur : non raccordées\n"
+                "Disponibilité mécanique : non certifiée")

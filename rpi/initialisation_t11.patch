@@ -1,0 +1,117 @@
+diff --git a/rpi/main.py b/rpi/main.py
+index 3acfcaa..9f7da5c 100644
+--- a/rpi/main.py
++++ b/rpi/main.py
+@@ -102,9 +102,12 @@ def initialiser_can(app, fenetre, simulation):
+ 
+     return transport
+ 
+-def traiter_paiement_retrait(numero, transactions, retrait):
++def traiter_paiement_retrait(numero, transactions, retrait, initialisation_prete=lambda: True):
+ 
+     try:
++        if not initialisation_prete():
++            print("[T12] Initialisation mécanique requise.", flush=True)
++            return
+         ligne = transactions.obtenir_transaction(numero)
+ 
+         if ligne is None or ligne["etat"] != "PAYEE":
+@@ -126,16 +129,19 @@ def traiter_paiement_retrait(numero, transactions, retrait):
+ 
+         QTimer.singleShot(
+             500,
+-            lambda: lancer_retrait(numero, transactions, retrait)
++            lambda: lancer_retrait(numero, transactions, retrait, initialisation_prete)
+         )
+ 
+     except (OSError, ValueError, KeyError, RuntimeError) as erreur:
+         print(f"[T12] Erreur : {erreur}")
+ 
+ 
+-def lancer_retrait(numero, transactions, retrait):
++def lancer_retrait(numero, transactions, retrait, initialisation_prete=lambda: True):
+ 
+     try:
++        if not initialisation_prete():
++            print("[T12] Initialisation mécanique requise.", flush=True)
++            return
+         ligne = transactions.obtenir_transaction(numero)
+ 
+         if ligne is None or ligne["etat"] != "PAYEE":
+@@ -208,6 +214,7 @@ def main():
+             fenetre
+         )
+ 
++        initialisation = None
+         if transport is not None:
+ 
+             transport.impression_etat_recu.connect(
+@@ -215,7 +222,8 @@ def main():
+             )
+ 
+             app.aboutToQuit.connect(
+-                transport.fermer
++                lambda: (initialisation.fermer() if initialisation is not None else None,
++                         transport.fermer())
+             )
+ 
+         # ===================================
+@@ -252,7 +260,8 @@ def main():
+             lambda numero: traiter_paiement_retrait(
+                 numero,
+                 transactions,
+-                retrait
++                retrait,
++                lambda: initialisation is None or initialisation.pret
+             )
+         )
+ 
+@@ -288,6 +297,11 @@ def main():
+                     transactions, diagnostic_t11.diagnostic.etat,
+                     os.getenv("INTERFACE_CAN", "can0"), fenetre
+                 )
++                from modules.initialisation_mecanique_qt import InitialisationMecaniqueQt
++                initialisation = InitialisationMecaniqueQt(
++                    transport, transactions.fichier.parent, fenetre
++                )
++                gestion_physique.initialisation_prete = lambda: initialisation.pret
+                 depot.raccorder_rangement_physique(gestion_physique)
+                 app.aboutToQuit.connect(gestion_physique.fermer)
+ 
+@@ -381,9 +395,12 @@ def main():
+ 
+         else:
+ 
+-            controleur_rfid.demarrer()
+-
+             fenetre.showFullScreen()
++            if initialisation is not None:
++                initialisation.terminee.connect(controleur_rfid.demarrer)
++                QTimer.singleShot(0, initialisation.ouvrir)
++            else:
++                controleur_rfid.demarrer()
+ 
+         return app.exec()
+ 
+diff --git a/rpi/modules/gestion_depot_physique.py b/rpi/modules/gestion_depot_physique.py
+index ec200c0..1480835 100644
+--- a/rpi/modules/gestion_depot_physique.py
++++ b/rpi/modules/gestion_depot_physique.py
+@@ -39,6 +39,7 @@ class GestionDepotPhysique(QObject):
+         self.etat = etat
+         self.interface = interface
+         self.travail = None
++        self.initialisation_prete = None
+ 
+     @property
+     def actif(self):
+@@ -47,6 +48,9 @@ class GestionDepotPhysique(QObject):
+     def demarrer(self, numero, *, zone_confirmee, entree_confirmee):
+         if self.actif:
+             return False
++        if self.initialisation_prete is not None and not self.initialisation_prete():
++            self.progression.emit("T11 refusé : initialisation mécanique requise.")
++            return False
+         try:
+             preparation = preparer_depot(self.transactions, numero, self.etat,
+                                          zone_confirmee=zone_confirmee,

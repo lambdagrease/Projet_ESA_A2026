@@ -102,9 +102,12 @@ def initialiser_can(app, fenetre, simulation):
 
     return transport
 
-def traiter_paiement_retrait(numero, transactions, retrait):
+def traiter_paiement_retrait(numero, transactions, retrait, initialisation_prete=lambda: True):
 
     try:
+        if not initialisation_prete():
+            print("[T12] Initialisation mécanique requise.", flush=True)
+            return
         ligne = transactions.obtenir_transaction(numero)
 
         if ligne is None or ligne["etat"] != "PAYEE":
@@ -126,16 +129,19 @@ def traiter_paiement_retrait(numero, transactions, retrait):
 
         QTimer.singleShot(
             500,
-            lambda: lancer_retrait(numero, transactions, retrait)
+            lambda: lancer_retrait(numero, transactions, retrait, initialisation_prete)
         )
 
     except (OSError, ValueError, KeyError, RuntimeError) as erreur:
         print(f"[T12] Erreur : {erreur}")
 
 
-def lancer_retrait(numero, transactions, retrait):
+def lancer_retrait(numero, transactions, retrait, initialisation_prete=lambda: True):
 
     try:
+        if not initialisation_prete():
+            print("[T12] Initialisation mécanique requise.", flush=True)
+            return
         ligne = transactions.obtenir_transaction(numero)
 
         if ligne is None or ligne["etat"] != "PAYEE":
@@ -208,6 +214,7 @@ def main():
             fenetre
         )
 
+        initialisation = None
         if transport is not None:
 
             transport.impression_etat_recu.connect(
@@ -215,7 +222,8 @@ def main():
             )
 
             app.aboutToQuit.connect(
-                transport.fermer
+                lambda: (initialisation.fermer() if initialisation is not None else None,
+                         transport.fermer())
             )
 
         # ===================================
@@ -252,7 +260,8 @@ def main():
             lambda numero: traiter_paiement_retrait(
                 numero,
                 transactions,
-                retrait
+                retrait,
+                lambda: initialisation is None or initialisation.pret
             )
         )
 
@@ -266,11 +275,35 @@ def main():
                 else None
             )
         )
+        # En physique, aucun état IR disponible = refus de réservation.
+        if not simulation:
+            depot.lecture_place_ir = lambda place: None
         # T11 : observation physique, sans lancement du cycle.
         if not simulation and transport is not None:
             from modules.diagnostic_t11_qt import DiagnosticT11Qt
             diagnostic_t11 = DiagnosticT11Qt(transport, depot.page)
+            depot.lecture_place_ir = lambda place: (
+                diagnostic_t11.diagnostic.etat.bilan(place)["place_libre"]
+            )
+            from modules.bilan_confirmation_t11 import bilan_confirmation
+            depot.bilan_depot_physique = lambda numero, zone: bilan_confirmation(
+                transactions, numero, diagnostic_t11.diagnostic.etat, zone
+            )
             app.aboutToQuit.connect(diagnostic_t11.arreter)
+            # Activation explicite : le lancement normal reste en diagnostic seul.
+            if "--depot-physique" in sys.argv:
+                from modules.gestion_depot_physique import GestionDepotPhysique
+                gestion_physique = GestionDepotPhysique(
+                    transactions, diagnostic_t11.diagnostic.etat,
+                    os.getenv("INTERFACE_CAN", "can0"), fenetre
+                )
+                from modules.initialisation_mecanique_qt import InitialisationMecaniqueQt
+                initialisation = InitialisationMecaniqueQt(
+                    transport, transactions.fichier.parent, fenetre
+                )
+                gestion_physique.initialisation_prete = lambda: initialisation.pret
+                depot.raccorder_rangement_physique(gestion_physique)
+                app.aboutToQuit.connect(gestion_physique.fermer)
 
         gestion_depot = None
 
@@ -362,9 +395,12 @@ def main():
 
         else:
 
-            controleur_rfid.demarrer()
-
             fenetre.showFullScreen()
+            if initialisation is not None:
+                initialisation.terminee.connect(controleur_rfid.demarrer)
+                QTimer.singleShot(0, initialisation.ouvrir)
+            else:
+                controleur_rfid.demarrer()
 
         return app.exec()
 

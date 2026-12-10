@@ -1,0 +1,84 @@
+--- a/rpi/interface/navigation_reservation.py
++++ b/rpi/interface/navigation_reservation.py
+@@ -27,6 +27,8 @@
+         self.billets = billets
+         self.comptes = comptes
+         self.rangement_simule = rangement_simule
++        # None : simulation / usage historique ; fonction : lecture IR physique.
++        self.lecture_place_ir = None
+ 
+         self.sequence_billet = None
+         self.session = None
+@@ -151,11 +153,26 @@
+ 
+         self.fenetre.afficher_accueil()
+ 
++    def motif_place_ir(self, place):
++        """Refus commercial uniquement : ne donne aucune autorisation moteur."""
++        if self.lecture_place_ir is None:
++            return None
++        try:
++            libre = self.lecture_place_ir(place)
++        except (OSError, ValueError):
++            libre = None
++        if libre is True:
++            return None
++        if libre is False:
++            return f"{place} : place occupée selon les IR."
++        return f"{place} : état IR inconnu ou expiré."
++
+     def conditions_banc(self, place, session):
+ 
+         return (
+             session == self.session
+             and self.rfid is not None
++            and self.motif_place_ir(place) is None
+         )
+ 
+     def creer_billet(self, place, session):
+@@ -203,6 +220,11 @@
+                 "une autre place."
+             )
+ 
++            return
++
++        motif = self.motif_place_ir(place)
++        if motif is not None:
++            self.page.afficher_message(motif)
+             return
+ 
+         session = str(uuid4())
+@@ -336,6 +358,14 @@
+                 "Présentez votre carte RFID."
+             )
+ 
++            return
++
++        reservation = self.gestion.reservations.get(self.session)
++        if reservation is None:
++            return
++        motif = self.motif_place_ir(reservation["place"])
++        if motif is not None:
++            self.confirmation.afficher_message(motif)
+             return
+ 
+         try:
+--- a/rpi/main.py
++++ b/rpi/main.py
+@@ -266,10 +266,16 @@
+                 else None
+             )
+         )
++        # En physique, aucun état IR disponible = refus de réservation.
++        if not simulation:
++            depot.lecture_place_ir = lambda place: None
+         # T11 : observation physique, sans lancement du cycle.
+         if not simulation and transport is not None:
+             from modules.diagnostic_t11_qt import DiagnosticT11Qt
+             diagnostic_t11 = DiagnosticT11Qt(transport, depot.page)
++            depot.lecture_place_ir = lambda place: (
++                diagnostic_t11.diagnostic.etat.bilan(place)["place_libre"]
++            )
+             app.aboutToQuit.connect(diagnostic_t11.arreter)
+ 
+         gestion_depot = None

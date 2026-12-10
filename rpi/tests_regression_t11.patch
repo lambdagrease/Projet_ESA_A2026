@@ -1,0 +1,13 @@
+diff --git a/rpi/test_depot_physique.py b/rpi/test_depot_physique.py
+index c14b6aa..00af155 100644
+--- a/rpi/test_depot_physique.py
++++ b/rpi/test_depot_physique.py
+@@ -220,6 +220,8 @@ class EssaiDepotPhysique(unittest.TestCase):
+         self.bus.send.return_value = 16
+         self.transactions.confirmer_rangement.return_value = True
+         self.depot.ctrl.numero = 0
++        self.depot.recevoir(0x041, bytes((0, 1)))
++        self.depot.recevoir(0x311, bytes((1, 0, 1)))
+         self.depot.recevoir(0x301, bytes((0, 0, 0, 1)))
+         self.assertTrue(self.depot.ctrl.demarrer(42, 2, 3, 9,
+                             Preparation(True, True, True, True, True)))
