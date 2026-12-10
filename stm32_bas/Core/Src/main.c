@@ -22,6 +22,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "gestion_led.h"
 #include "ir.h"
 #include "can_bas.h"
 #include "ir_port.h"
@@ -121,6 +122,7 @@ int main(void)
   MX_TIM3_Init();
   MX_USB_HOST_Init();
   /* USER CODE BEGIN 2 */
+  initialiser_leds();
   if (!CAN_Bas_Init(&hcan1))
   {
       Error_Handler();
@@ -139,6 +141,7 @@ int main(void)
     /* USER CODE BEGIN 3 */
     CAN_Bas_Task();
     IR_Task();
+    LED_CAN_Task(&hcan1);
 
     bool presence = false;
     ir1_valide = IR_ObtenirPresence(0u, &presence);
@@ -360,7 +363,7 @@ static void MX_SPI1_Init(void)
   hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_256;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;

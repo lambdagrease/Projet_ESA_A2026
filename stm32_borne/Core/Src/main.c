@@ -150,7 +150,7 @@ static HAL_StatusTypeDef configurer_filtre_synchro(void)
     // Banque 2 pour la commande d'éclairage.
     filtre.FilterBank = 2;
     filtre.FilterIdHigh = 0x130U << 5;
-    filtre.FilterMaskIdHigh = 0x7FFU << 5;
+    filtre.FilterMaskIdHigh = 0x7FEU << 5; // 0x130 et 0x131
     return HAL_CAN_ConfigFilter(&hcan1, &filtre);
 }
 
@@ -171,27 +171,8 @@ static uint8_t lire_demande_synchro(void)
         if (entete.StdId == 0x360U || entete.StdId == 0x361U)
             Imprimante_Recevoir(entete.StdId, donnees, entete.DLC);
 
-        if (entete.StdId == 0x130U && entete.DLC >= 2U && donnees[1] == 2U)
-        {
-        	uint8_t reponse[3] = {donnees[0], 2U, 0U};
-
-        	if (entete.DLC == 5U)
-        	{
-        		regler_eclairage(donnees[2], donnees[3], donnees[4]);
-        		reponse[2] = 1U;  // Commande appliquée
-        	}
-
-        	CAN_TxHeaderTypeDef tx = {
-        			.StdId = 0x352U,
-					.IDE = CAN_ID_STD,
-					.RTR = CAN_RTR_DATA,
-					.DLC = 3U
-        	};
-
-        	uint32_t boite;
-        	if (HAL_CAN_AddTxMessage(&hcan1, &tx, reponse, &boite) != HAL_OK)
-        		printf("Reponse eclairage 0x352 non envoyee\r\n");
-        }
+        if (entete.IDE == CAN_ID_STD && entete.RTR == CAN_RTR_DATA)
+            LED_CAN_Recevoir(entete.StdId, donnees, entete.DLC);
 
         if (entete.StdId == ID_SYNCHRO_CAN && entete.DLC == 1U &&
             (donnees[0] == 0x01U || donnees[0] == 0x03U))
@@ -276,6 +257,7 @@ int main(void)
 	      synchro_demandee = 1U;
 	  }
 
+	  LED_CAN_Task(&hcan1);
 	  Imprimante_Update(&hcan1, &huart3);
 	  actualiser_heartbeat_borne(HAL_GetTick(),
 	                             Imprimante_EstOccupee() ? 2U : 1U);

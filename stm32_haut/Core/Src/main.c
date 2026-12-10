@@ -22,6 +22,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "gestion_led.h"
 #include "stepper_driver.h"
 #include "bras.h"
 #include "bras_can.h"
@@ -149,6 +150,7 @@ int main(void)
   MX_TIM4_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
+  initialiser_leds();
   extern USBD_HandleTypeDef hUsbDeviceFS;
   uint32_t dernier_usb = 0;
   Stepper_Init(&moteur_hauteur, &htim3, TIM_CHANNEL_3,
@@ -175,6 +177,7 @@ int main(void)
 	  Rotation_Update();
 	  RotationCAN_Update();
 	  ElevationCAN_Update();
+    LED_CAN_Task(&hcan1);
     uint32_t maintenant=HAL_GetTick();
     if (maintenant - dernier_usb >= 500U &&
         hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) {
@@ -370,7 +373,7 @@ static void MX_SPI1_Init(void)
   hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_256;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;

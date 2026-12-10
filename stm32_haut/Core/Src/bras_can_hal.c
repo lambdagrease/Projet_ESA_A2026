@@ -1,4 +1,5 @@
 #include "bras_can_hal.h"
+#include "gestion_led.h"
 #include "bras_can.h"
 #include "ir_rampe.h"
 #define RX_N 32U
@@ -71,6 +72,7 @@ void BrasCAN_HAL_Update(void)
         t=rx[lecture]; __DMB(); lecture=(lecture+1U)%RX_N;
         BrasCAN_Recevoir(&t,HAL_GetTick());
         IR_Rampe_Recevoir(&t);
+        LED_CAN_Recevoir(t.id,t.data,t.dlc);
     }
     BrasCAN_Update(HAL_GetTick());
     for(unsigned i=0;i<3;i++) {
