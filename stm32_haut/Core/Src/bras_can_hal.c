@@ -1,6 +1,5 @@
 #include "bras_can_hal.h"
 #include "bras_can.h"
-#include "ir_rampe.h"
 #define RX_N 32U
 static CAN_HandleTypeDef *bus;
 static BrasCANTrame rx[RX_N];
@@ -24,7 +23,6 @@ bool BrasCAN_HAL_Init(CAN_HandleTypeDef *hcan)
         HAL_CAN_ActivateNotification(bus,CAN_IT_RX_FIFO0_MSG_PENDING |
                                           CAN_IT_RX_FIFO0_OVERRUN)!=HAL_OK)
         return false;
-    IR_Rampe_Init();
     return true;
 }
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
@@ -70,7 +68,6 @@ void BrasCAN_HAL_Update(void)
         if (arretRecu || erreurRx) break;
         t=rx[lecture]; __DMB(); lecture=(lecture+1U)%RX_N;
         BrasCAN_Recevoir(&t,HAL_GetTick());
-        IR_Rampe_Recevoir(&t);
     }
     BrasCAN_Update(HAL_GetTick());
     for(unsigned i=0;i<3;i++) {
@@ -83,27 +80,17 @@ void BrasCAN_HAL_Update(void)
         }
     }
 
-    /* T06 : lecture dans le contexte principal, sans acces I2C en ISR.
-       Ne pas retarder volontairement un arret ou une erreur en attente. */
-    if (!arretRecu && !erreurRx)
-        IR_Rampe_Update(HAL_GetTick());
-
     /* Une seule mailbox en vol. Priorite a la file commune existante.
        Les etats IR utilisent la meme transmission, pas un second CAN. */
     while (!arretRecu && !erreurRx &&
            HAL_CAN_GetTxMailboxesFreeLevel(bus)==3U) {
-        bool trame_ir=false;
-        if (!BrasCAN_TxLire(&t)) {
-            if (!IR_Rampe_TxLire(&t)) break;
-            trame_ir=true;
-        }
+    	if (!BrasCAN_TxLire(&t)) break;
         CAN_TxHeaderTypeDef h={0}; uint32_t mailbox;
         h.StdId=t.id; h.IDE=CAN_ID_STD; h.RTR=CAN_RTR_DATA; h.DLC=t.dlc;
         if (HAL_CAN_AddTxMessage(bus,&h,t.data,&mailbox)!=HAL_OK) {
             BrasCAN_DefautTransport(); break;
         }
-        if (trame_ir) IR_Rampe_TxRetirer();
-        else BrasCAN_TxRetirer();
+        BrasCAN_TxRetirer();
         for(unsigned i=0;i<3;i++) if (mailbox==(1UL<<i)) {
             departMailbox[i]=HAL_GetTick(); mailboxActive[i]=true;
         }
