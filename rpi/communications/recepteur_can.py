@@ -1,5 +1,6 @@
 import socket
 import struct
+from .led_can import ECLAIRAGE_CMD, PLACE_CMD, encoder_eclairage, encoder_place, decoder_reponse
 
 from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal, QTimer
 
@@ -20,6 +21,7 @@ TRAME_CAN = struct.Struct("=IB3x8s")
 
 
 class RecepteurCAN(QObject):
+    led_etat_recu = pyqtSignal(int, int, int)
     bras_etat_recu = pyqtSignal(int, int, int, int)
     luminosite_recue = pyqtSignal(int)
     impression_etat_recu = pyqtSignal(int, int, int)
@@ -111,6 +113,12 @@ class RecepteurCAN(QObject):
             donnees[:longueur]
         )
         # Comparaisons exactes : les drapeaux RTR/ERR/EFF ne sont pas acceptes.
+        if identifiant in (0x350, 0x351, 0x352):
+            try:
+                self.led_etat_recu.emit(*decoder_reponse(identifiant, donnees[:longueur]))
+            except ValueError as erreur:
+                print(f"Etat LED invalide : {erreur}")
+            return
         if identifiant == BRAS_ETAT:
             try:
                 etat = decoder_etat_bras(donnees[:longueur])
@@ -167,27 +175,30 @@ class RecepteurCAN(QObject):
 
         self.envoyer(ROTATION_CMD, donnees)
         
+    def prochaine_sequence_led(self):
+        """Compteur commun pour distinguer les ACK des places et des plafonds."""
+        sequence = self.sequence_eclairage
+        self.sequence_eclairage = (sequence + 1) % 256
+        return sequence
+
+    def envoyer_place(self, sequence, cible, place, rouge, vert, bleu, clignotement=0):
+        self.envoyer(PLACE_CMD, encoder_place(
+            sequence, cible, place, rouge, vert, bleu, clignotement))
+
+    def envoyer_eclairage(self, sequence, cible, rouge, vert, bleu):
+        self.envoyer(ECLAIRAGE_CMD, encoder_eclairage(sequence, cible, rouge, vert, bleu))
+
     def envoyer_eclairage_borne(self, pourcentage: int) -> None:
+        """Nom conservé pour compatibilité : commande les DEUX plafonds."""
         if not 0 <= pourcentage <= 100:
             raise ValueError(f"Consigne hors plage : {pourcentage} %")
-
-        # Même intensité sur rouge, vert et bleu pour obtenir du blanc.
         intensite = (pourcentage * 255 + 50) // 100
-        donnees = bytes((
-            self.sequence_eclairage,
-            2,  # Niveau commandé par le STM borne
-            intensite,
-            intensite,
-            intensite,
-        ))
-
-        try:
-            self.envoyer(0x130, donnees)
-        except OSError as erreur:
-            print(f"Échec de la commande d’éclairage CAN : {erreur}")
-            return
-
-        self.sequence_eclairage = (self.sequence_eclairage + 1) % 256
+        for cible in (1, 2):
+            try:
+                self.envoyer_eclairage(self.prochaine_sequence_led(), cible,
+                                       intensite, intensite, intensite)
+            except OSError as erreur:
+                print(f"Échec éclairage CAN cible {cible} : {erreur}")
 
     def envoyer_heartbeat(self):
         donnees = bytes((

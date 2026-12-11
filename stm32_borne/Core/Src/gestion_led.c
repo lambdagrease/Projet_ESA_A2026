@@ -1,176 +1,104 @@
 #include "gestion_led.h"
-
-// SPI1 est défini et initialisé dans main.c.
-// extern permet d'utiliser ce même périphérique ici.
+#include "led_config.h"
+#include <string.h>
 extern SPI_HandleTypeDef hspi1;
+/* 15 LED : indices pairs = plafond, impairs = places 1..7. */
+static uint8_t couleurs[7][3], plafond[3], clignote[7];
+static uint8_t phase = 1, sale;
+static uint32_t dernier;
+typedef struct { uint16_t id; uint8_t dlc, d[8]; } Commande;
+static Commande file[16];
+static uint8_t lecture, ecriture;
+static uint8_t reponse[3], attente;
+static uint32_t debut_attente;
+volatile uint32_t led_rx_debordements, led_spi_erreurs, led_ack_expirees;
 
-
-
-#define NOMBRE_LED 15
-#define NOMBRE_PLACES 7
-
-// Correspondance entre les places et les LED.
-static const uint8_t led_par_place[NOMBRE_PLACES] = {
-    1, 3, 5, 7, 9, 11, 13
-};
-
-// Couleurs mémorisées : rouge, vert, bleu.
-static uint8_t couleurs_places[NOMBRE_PLACES][3] = {0};
-static uint8_t couleur_eclairage[3] = {0};
-
-// Gestion du clignotement.
-static uint8_t clignotement_places[NOMBRE_PLACES] = {0};
-static uint8_t phase_allumee = 1;
-static uint32_t dernier_clignotement = 0;
-
-static void envoyer_leds(void)
+static HAL_StatusTypeDef envoyer_leds(void)
 {
-    // Début : 4 octets à zéro.
-    // Données : 4 octets par LED.
-    // Fin : 4 octets à 0xFF.
-    uint8_t trame[4 + 4 * NOMBRE_LED + 4] = {0};
-
-    // 1. Préparer les 15 LED et l'éclairage du bas.
-    for (uint8_t i = 0; i < NOMBRE_LED; i++)
-    {
-        uint16_t position = 4 + 4 * i;
-
-        // En-tête obligatoire : 111 + luminosité 3 sur 31.
-        trame[position] = 0xE3;
-
-        // Les indices pairs correspondent aux LED du bas.
-        if (i % 2 == 0)
-        {
-            trame[position + 1] = couleur_eclairage[2]; // Bleu
-            trame[position + 2] = couleur_eclairage[1]; // Vert
-            trame[position + 3] = couleur_eclairage[0]; // Rouge
+    uint8_t trame[68] = {0};
+    for (uint8_t i=0; i<15; ++i) {
+        uint8_t *c = (i & 1U) ? couleurs[i/2] : plafond;
+        unsigned p=4+4*i;
+        trame[p]=0xE3; /* luminosite globale conservee : 3/31 */
+        if ((i & 1U) && clignote[i/2] && !phase) continue;
+        trame[p+1]=c[2]; trame[p+2]=c[1]; trame[p+3]=c[0];
+    }
+    memset(trame+64, 0xFF, 4);
+    HAL_StatusTypeDef etat=HAL_SPI_Transmit(&hspi1,trame,sizeof trame,5);
+    if (etat != HAL_OK) ++led_spi_erreurs;
+    return etat;
+}
+void initialiser_leds(void)
+{
+    memset(couleurs,0,sizeof couleurs); memset(plafond,0,sizeof plafond);
+    memset(clignote,0,sizeof clignote);
+    lecture=ecriture=attente=0; phase=1; dernier=HAL_GetTick(); sale=1;
+    /* Une panne LED ne bloque pas les commandes des moteurs. */
+}
+void regler_place(uint8_t p,uint8_t r,uint8_t v,uint8_t b)
+{
+    if (!LED_AVEC_PLACES || p<1 || p>7) return;
+    couleurs[p-1][0]=r; couleurs[p-1][1]=v; couleurs[p-1][2]=b; sale=1;
+}
+void regler_eclairage(uint8_t r,uint8_t v,uint8_t b)
+{
+    if (!LED_AVEC_PLAFOND) return;
+    /* Le plafond du haut reste blanc : rejet RGB non blanc dans le decodeur. */
+    plafond[0]=r; plafond[1]=v; plafond[2]=b; sale=1;
+}
+void regler_clignotement(uint8_t p,uint8_t actif)
+{
+    if (!LED_AVEC_PLACES || p<1 || p>7) return;
+    clignote[p-1]=(actif!=0); sale=1;
+}
+void actualiser_clignotement(void)
+{
+    uint32_t now=HAL_GetTick(), n=(now-dernier)/500U;
+    if (!n) return;
+    dernier+=n*500U;
+    if (n&1U) {
+        phase=!phase;
+        for (unsigned i=0;i<7;i++) if (clignote[i]) sale=1;
+    }
+}
+void LED_CAN_Recevoir(uint16_t id,const uint8_t *d,uint8_t dlc)
+{
+    if ((id!=0x130U && id!=0x131U) || dlc<2 || dlc>8 || !d || d[1]!=LED_CIBLE) return;
+    uint8_t suivant=(ecriture+1U)%16U;
+    if (suivant==lecture) { ++led_rx_debordements; return; }
+    file[ecriture].id=id; file[ecriture].dlc=dlc;
+    memcpy(file[ecriture].d,d,dlc); ecriture=suivant;
+}
+void LED_CAN_Task(CAN_HandleTypeDef *bus)
+{
+    actualiser_clignotement();
+    if (!attente && lecture!=ecriture) {
+        Commande c=file[lecture]; lecture=(lecture+1U)%16U;
+        uint8_t *d=c.d;
+        reponse[0]=d[0]; reponse[1]=LED_CIBLE; reponse[2]=0;
+        if (c.id==0x130U && c.dlc==5 && LED_AVEC_PLAFOND &&
+            (!LED_PLAFOND_BLANC || (d[2]==d[3] && d[3]==d[4]))) {
+            regler_eclairage(d[2],d[3],d[4]); reponse[2]=1;
+        } else if (c.id==0x131U && c.dlc==7 && LED_AVEC_PLACES &&
+                   d[2]>=1 && d[2]<=7 && d[6]<=1) {
+            regler_place(d[2],d[3],d[4],d[5]);
+            regler_clignotement(d[2],d[6]); reponse[2]=1;
         }
-    }
-
-    // 2. Préparer les sept LED des places.
-    for (uint8_t p = 0; p < NOMBRE_PLACES; p++)
-    {
-        uint16_t position = 4 + 4 * led_par_place[p];
-
-        // Pendant la phase éteinte, laisser la couleur à zéro.
-        // L'en-tête 0xE3 reste présent et la couleur mémorisée
-        // dans couleurs_places n'est pas modifiée.
-        if (clignotement_places[p] && !phase_allumee)
-        {
-            continue;
+        if (reponse[2]==1) {
+            if (envoyer_leds()!=HAL_OK) reponse[2]=2;
+            sale=0;
         }
-
-        trame[position + 1] = couleurs_places[p][2]; // Bleu
-        trame[position + 2] = couleurs_places[p][1]; // Vert
-        trame[position + 3] = couleurs_places[p][0]; // Rouge
+        attente=1; debut_attente=HAL_GetTick();
     }
-
-    // 3. Terminer par quatre octets à 0xFF.
-    for (uint8_t i = 0; i < 4; i++)
-    {
-        trame[sizeof(trame) - 4 + i] = 0xFF;
+    if (sale) { (void)envoyer_leds(); sale=0; }
+    /* Le haut garde la priorite aux reponses moteurs dans BrasCAN_HAL_Update.
+       Attendre les trois mailboxes libres evite d'interferer avec leur suivi. */
+    if (attente && HAL_CAN_GetTxMailboxesFreeLevel(bus)==3U) {
+        CAN_TxHeaderTypeDef h={0}; uint32_t boite;
+        h.StdId=0x350U+LED_CIBLE; h.IDE=CAN_ID_STD; h.RTR=CAN_RTR_DATA; h.DLC=3;
+        if (HAL_CAN_AddTxMessage(bus,&h,reponse,&boite)==HAL_OK) attente=0;
     }
-
-    // 4. Transmettre la trame complète.
-    if (HAL_SPI_Transmit(&hspi1, trame, sizeof(trame), 100)
-        != HAL_OK)
-    {
-        Error_Handler();
+    if (attente && (uint32_t)(HAL_GetTick()-debut_attente)>=500U) {
+        attente=0; ++led_ack_expirees;
     }
 }
-// Modifier une place, numérotée de 1 à 7.
-// Les autres places et l'éclairage conservent leurs couleurs.
- void regler_place(uint8_t numero_place,
-                         uint8_t rouge,
-                         uint8_t vert,
-                         uint8_t bleu)
-{
-    if (numero_place < 1 || numero_place > NOMBRE_PLACES)
-    {
-        return;
-    }
-
-    uint8_t place = numero_place - 1;
-
-    couleurs_places[place][0] = rouge;
-    couleurs_places[place][1] = vert;
-    couleurs_places[place][2] = bleu;
-
-    envoyer_leds();
-}
-
-
-// Modifier les huit LED d'éclairage ensemble.
-// Les couleurs des places sont conservées.
- void regler_eclairage(uint8_t rouge,
-                             uint8_t vert,
-                             uint8_t bleu)
-{
-    couleur_eclairage[0] = rouge;
-    couleur_eclairage[1] = vert;
-    couleur_eclairage[2] = bleu;
-
-    envoyer_leds();
-}
-
-
-
-
-// Activer ou désactiver le clignotement d'une place.
-// actif : 0 = couleur fixe, 1 = clignotement.
- void regler_clignotement(uint8_t numero_place,
-                                uint8_t actif)
-{
-    if (numero_place < 1 || numero_place > NOMBRE_PLACES)
-    {
-        return;
-    }
-
-    clignotement_places[numero_place - 1] = (actif != 0);
-    envoyer_leds();
-}
-
-
-// À appeler régulièrement dans la boucle principale.
- void actualiser_clignotement(void)
-{
-    uint32_t maintenant = HAL_GetTick();
-    uint32_t ecoule = maintenant - dernier_clignotement;
-
-    if (ecoule >= 500U)
-    {
-        // Conserver le rythme même si un passage est retardé.
-        uint32_t intervalles = ecoule / 500U;
-        dernier_clignotement += intervalles * 500U;
-
-        if (intervalles % 2U != 0U)
-        {
-            phase_allumee = !phase_allumee;
-            envoyer_leds();
-        }
-    }
-}
-
- void initialiser_leds(void)
- {
-     // Effacer les couleurs et les modes des sept places.
-     for (uint8_t p = 0; p < NOMBRE_PLACES; p++)
-     {
-         for (uint8_t composante = 0; composante < 3; composante++)
-         {
-             couleurs_places[p][composante] = 0;
-         }
-
-         clignotement_places[p] = 0;
-     }
-
-     // Éclairage initialement éteint.
-     couleur_eclairage[0] = 0;
-     couleur_eclairage[1] = 0;
-     couleur_eclairage[2] = 0;
-
-     phase_allumee = 1;
-     dernier_clignotement = HAL_GetTick();
-
-     envoyer_leds();
- }

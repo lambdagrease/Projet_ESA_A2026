@@ -290,6 +290,16 @@ def main():
                 transactions, numero, diagnostic_t11.diagnostic.etat, zone
             )
             app.aboutToQuit.connect(diagnostic_t11.arreter)
+            # T07 : affichage des places, sans agir sur les réservations/moteurs.
+            # E1.1..7 = STM bas, E2.1..7 = STM haut.
+            if "--sans-led-auto" not in sys.argv:
+                from modules.gestion_led_auto_qt import GestionLEDAutoQt
+                leds_auto = GestionLEDAutoQt(
+                    transport, depot.gestion, transactions,
+                    diagnostic_t11.diagnostic.etat, fenetre
+                )
+                app.aboutToQuit.connect(leds_auto.arreter)
+
             # Activation explicite : le lancement normal reste en diagnostic seul.
             if "--depot-physique" in sys.argv:
                 from modules.gestion_depot_physique import GestionDepotPhysique
