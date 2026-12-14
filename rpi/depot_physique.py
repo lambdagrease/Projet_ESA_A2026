@@ -77,7 +77,7 @@ class DepotCAN:
 
         self.emettre(
             0x040,
-            bytes((self.compteur_heartbeat, 0))
+            bytes((self.compteur_heartbeat, 1))
         )
 
         self.compteur_heartbeat = (
